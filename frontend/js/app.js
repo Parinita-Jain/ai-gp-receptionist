@@ -207,3 +207,81 @@ if (SpeechRecognition) {
     micStatus.textContent =
         "Speech recognition is not supported by this browser.";
 }
+
+
+// ==========================================
+// APPOINTMENT REQUEST SUBMISSION
+// ==========================================
+
+const appointmentForm = document.getElementById("appointment-form");
+const appointmentButton = document.getElementById("appointment-button");
+const appointmentResult = document.getElementById("appointment-result");
+
+appointmentForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+
+    const patientName = document.getElementById("patient-name").value.trim();
+    const phoneNumber = document.getElementById("phone-number").value.trim();
+    const appointmentTime = document.getElementById("appointment-time").value;
+    const reason = document.getElementById("appointment-reason").value.trim();
+
+    if (!appointmentTime) {
+        appointmentResult.textContent = "Please select an appointment date and time.";
+        return;
+    }
+
+    // Convert the selected local date/time into an ISO UTC timestamp.
+    const appointmentDate = new Date(appointmentTime);
+
+    if (Number.isNaN(appointmentDate.getTime())) {
+        appointmentResult.textContent = "Please enter a valid appointment date and time.";
+        return;
+    }
+
+    const appointmentPayload = {
+        patient_name: patientName,
+        phone_number: phoneNumber,
+        appointment_time: appointmentDate.toISOString(),
+        reason: reason,
+    };
+
+    appointmentButton.disabled = true;
+    appointmentResult.textContent = "Submitting your appointment request...";
+
+    try {
+        const response = await fetch("/api/appointments", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+            },
+            body: JSON.stringify(appointmentPayload),
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(
+                data.detail || "Unable to submit your appointment request."
+            );
+        }
+
+        appointmentResult.textContent =
+            `Request submitted successfully! Appointment ID: ${data.appointment_id}. ` +
+            `Status: ${data.status}. ${data.message}`;
+
+        appointmentResult.style.color = "#18794e";
+
+        appointmentForm.reset();
+
+    } catch (error) {
+        console.error("Appointment submission error:", error);
+
+        appointmentResult.textContent =
+            error.message || "Unable to submit your request. Please try again.";
+
+        appointmentResult.style.color = "#c0392b";
+
+    } finally {
+        appointmentButton.disabled = false;
+    }
+});
