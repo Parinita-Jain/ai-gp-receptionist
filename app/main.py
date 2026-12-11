@@ -1,0 +1,29 @@
+from fastapi import FastAPI
+
+from app.api.chat import router as chat_router
+from app.api.health import router as health_router
+
+from app.services.conversation_service import ConversationService
+
+
+app = FastAPI(
+    title="AI GP Receptionist",
+    description=(
+        "A voice-enabled GP receptionist demo using "
+        "RAG and a language model."
+    ),
+    version="1.0.0",
+)
+
+# Create one shared conversation service for the application.
+app.state.conversation_service = ConversationService()
+
+# Register API routes.
+app.include_router(chat_router)
+app.include_router(health_router)
+
+@app.get("/")
+def root():
+    return {
+        "message": "AI GP Receptionist API is running."
+    }
