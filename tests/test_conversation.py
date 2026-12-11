@@ -1,0 +1,171 @@
+
+from unittest.mock import MagicMock
+
+import pytest
+
+from app.core.safety import get_emergency_response
+from app.services.conversation_service import ConversationService
+
+
+@pytest.fixture
+def conversation_service():
+    retrieval_service = MagicMock()
+    llm_service = MagicMock()
+
+    llm_service.generate_response.return_value = MagicMock(
+        supported=True,
+        answer="The practice opens at 9 AM.",
+        reason="The opening hours are provided in the knowledge base.",
+    )
+
+    service = ConversationService(
+        retrieval_service=retrieval_service,
+        llm_service=llm_service,
+    )
+
+    return service, retrieval_service, llm_service
+
+
+def test_emergency_bypasses_retrieval_and_llm(conversation_service):
+    service, retrieval, llm = conversation_service
+
+    result = service.process_message(
+        session_id="session-001",
+        message="I am having severe chest pain.",
+    )
+
+    assert result["status"] == "emergency"
+    assert result["answer"] == get_emergency_response()
+    assert result["supported"] is None
+    assert result["sources"] == []
+
+    retrieval.retrieve.assert_not_called()
+    llm.generate_response.assert_not_called()
+
+
+def test_normal_message_calls_retrieval_and_llm(conversation_service):
+    service, retrieval, llm = conversation_service
+
+    retrieval.retrieve.return_value = [
+        {
+            "id": 1,
+            "content": "The practice opens at 9 AM.",
+            "source": "practice_information.md",
+            "category": "Opening Hours",
+            "similarity": 0.85,
+        }
+    ]
+
+    result = service.process_message(
+        session_id="session-001",
+        message="What time do you open?",
+    )
+
+    retrieval.retrieve.assert_called_once_with(
+        query="What time do you open?",
+        top_k=3,
+    )
+
+    llm.generate_response.assert_called_once()
+
+    assert result["status"] == "completed"
+    assert result["answer"] == "The practice opens at 9 AM."
+    assert result["supported"] is True
+    assert len(result["sources"]) == 1
+    assert result["sources"][0]["id"] == 1
+
+
+def test_conversation_history_is_passed_to_llm(conversation_service):
+    service, retrieval, llm = conversation_service
+
+    retrieval.retrieve.return_value = [
+        {
+            "id": 1,
+            "content": "The practice opens at 9 AM.",
+            "source": "practice_information.md",
+            "category": "Opening Hours",
+            "similarity": 0.85,
+        }
+    ]
+
+    # First conversation turn.
+    service.process_message(
+        session_id="session-001",
+        message="I need some information.",
+    )
+
+    # Second conversation turn.
+    service.process_message(
+        session_id="session-001",
+        message="What time do you open?",
+    )
+
+    second_call = llm.generate_response.call_args_list[1]
+    history = second_call.kwargs["conversation_history"]
+
+    assert len(history) == 2
+    assert history[0]["role"] == "user"
+    assert history[0]["content"] == "I need some information."
+    assert history[1]["role"] == "assistant"
+    assert history[1]["content"] == "The practice opens at 9 AM."
+
+
+def test_different_sessions_have_separate_histories(conversation_service):
+    service, retrieval, llm = conversation_service
+
+    retrieval.retrieve.return_value = []
+
+    service.process_message(
+        session_id="session-A",
+        message="Hello from A.",
+    )
+
+    service.process_message(
+        session_id="session-B",
+        message="Hello from B.",
+    )
+
+    second_call = llm.generate_response.call_args_list[1]
+    history = second_call.kwargs["conversation_history"]
+
+    assert history == []
+
+
+def test_history_is_limited_to_ten_messages(conversation_service):
+    service, _, _ = conversation_service
+
+    for index in range(6):
+        service._save_turn(
+            session_id="session-001",
+            user_message=f"User message {index}",
+            assistant_message=f"Assistant message {index}",
+        )
+
+    history = service._get_history("session-001")
+
+    assert len(history) == 10
+    assert history[0]["content"] == "User message 1"
+    assert history[-1]["content"] == "Assistant message 5"
+
+
+@pytest.mark.parametrize(
+    "session_id,message",
+    [
+        ("", "Hello"),
+        ("   ", "Hello"),
+        ("session-001", ""),
+        ("session-001", "   "),
+    ],
+)
+def test_invalid_session_or_message_is_rejected(
+    conversation_service,
+    session_id,
+    message,
+):
+    service, retrieval, llm = conversation_service
+
+    with pytest.raises(ValueError):
+        service.process_message(session_id, message)
+
+    retrieval.retrieve.assert_not_called()
+    llm.generate_response.assert_not_called()
