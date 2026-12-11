@@ -5,6 +5,7 @@ from app.api.health import router as health_router
 
 from app.services.conversation_service import ConversationService
 
+from app.api.appointments import router as appointments_router
 
 app = FastAPI(
     title="AI GP Receptionist",
@@ -21,6 +22,7 @@ app.state.conversation_service = ConversationService()
 # Register API routes.
 app.include_router(chat_router)
 app.include_router(health_router)
+app.include_router(appointments_router)
 
 @app.get("/")
 def root():

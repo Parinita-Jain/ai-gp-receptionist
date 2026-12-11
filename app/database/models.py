@@ -55,7 +55,8 @@ class Appointment(Base):
     status: Mapped[str] = mapped_column(
         String(30),
         nullable=False,
-        default="booked",
+        default="pending",
+        server_default="pending",
     )
 
     created_at: Mapped[datetime] = mapped_column(

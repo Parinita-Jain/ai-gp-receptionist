@@ -3,6 +3,8 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 
+import app.api.appointments as appointments_api
+from app.schemas.appointments import AppointmentResponse
 
 @pytest.fixture
 def client():
@@ -139,3 +141,81 @@ def test_health_endpoint(client):
         "status": "healthy",
         "service": "AI GP Receptionist",
     }
+
+class FakeAppointmentService:
+    def create_request(self, request):
+        return AppointmentResponse(
+            appointment_id=123,
+            patient_name=request.patient_name,
+            appointment_time=request.appointment_time,
+            status="pending",
+            message=(
+                "Your appointment request has been recorded. "
+                "It is pending confirmation by the practice."
+            ),
+        )
+
+
+def test_appointment_endpoint_success(client, monkeypatch):
+    monkeypatch.setattr(
+        appointments_api,
+        "appointment_service",
+        FakeAppointmentService(),
+    )
+
+    response = client.post(
+        "/api/appointments",
+        json={
+            "patient_name": "Test Patient",
+            "phone_number": "9876543210",
+            "appointment_time": "2027-01-15T10:30:00+00:00",
+            "reason": "Routine consultation",
+        },
+    )
+
+    assert response.status_code == 201
+
+    data = response.json()
+    assert data["appointment_id"] == 123
+    assert data["patient_name"] == "Test Patient"
+    assert data["status"] == "pending"
+    assert "pending confirmation" in data["message"]
+
+
+def test_appointment_endpoint_rejects_invalid_input(client):
+    response = client.post(
+        "/api/appointments",
+        json={
+            "patient_name": "",
+            "phone_number": "9876543210",
+            "appointment_time": "2027-01-15T10:30:00+00:00",
+            "reason": "Routine consultation",
+        },
+    )
+
+    assert response.status_code == 422
+
+
+def test_appointment_endpoint_handles_service_failure(client, monkeypatch):
+    class FailingAppointmentService:
+        def create_request(self, request):
+            raise RuntimeError("Simulated database failure.")
+
+    monkeypatch.setattr(
+        appointments_api,
+        "appointment_service",
+        FailingAppointmentService(),
+    )
+
+    response = client.post(
+        "/api/appointments",
+        json={
+            "patient_name": "Test Patient",
+            "phone_number": "9876543210",
+            "appointment_time": "2027-01-15T10:30:00+00:00",
+            "reason": "Routine consultation",
+        },
+    )
+
+    assert response.status_code == 503
+    assert "Unable to record your appointment request" in response.json()["detail"]
