@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI GP Receptionist</title>
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <main class="app-container">
+
+        <header class="header">
+            <div class="brand">
+                <div class="brand-icon">+</div>
+                <div>
+                    <h1>CarePoint Medical Practice</h1>
+                    <p>AI GP Receptionist</p>
+                </div>
+            </div>
+            <span class="status-badge">
+                <span class="status-dot"></span>
+                Demo service
+            </span>
+        </header>
+
+        <section class="welcome">
+            <h2>Good morning! How can I help you?</h2>
+            <p>
+                I'm your virtual GP receptionist. You can speak to me
+                or type your question.
+            </p>
+        </section>
+
+        <section class="conversation-panel">
+            <div class="conversation-header">
+                <h3>Conversation</h3>
+                <span id="connection-status">Ready</span>
+            </div>
+
+            <div id="conversation" class="conversation">
+                <div class="message assistant-message">
+                    <div class="message-label">AI Receptionist</div>
+                    <p>
+                        Hello! Welcome to CarePoint Medical Practice.
+                        I can help with practice information and appointment
+                        requests. How may I assist you?
+                    </p>
+                </div>
+            </div>
+
+            <div id="transcript" class="transcript">
+                Your recognised speech will appear here.
+            </div>
+
+            <div class="controls">
+                <button id="mic-button" class="mic-button" type="button">
+                    🎤 Start speaking
+                </button>
+                <span id="mic-status">Microphone is off</span>
+            </div>
+
+            <form id="chat-form" class="chat-form">
+                <input
+                    id="message-input"
+                    type="text"
+                    placeholder="Type your message..."
+                    autocomplete="off"
+                    required
+                >
+                <button id="send-button" type="submit">Send</button>
+            </form>
+        </section>
+
+        <section class="appointment-panel">
+            <h3>Request an appointment</h3>
+            <p>
+                Submit your details to request an appointment.
+                The practice must confirm the request.
+            </p>
+
+            <form id="appointment-form">
+                <label for="patient-name">Patient name</label>
+                <input
+                    id="patient-name"
+                    type="text"
+                    minlength="2"
+                    maxlength="150"
+                    required
+                >
+
+                <label for="phone-number">Phone number</label>
+                <input
+                    id="phone-number"
+                    type="tel"
+                    minlength="7"
+                    maxlength="30"
+                    required
+                >
+
+                <label for="appointment-time">Preferred appointment date and time</label>
+                <input
+                    id="appointment-time"
+                    type="datetime-local"
+                    required
+                >
+
+                <label for="appointment-reason">Reason for appointment</label>
+                <textarea
+                    id="appointment-reason"
+                    minlength="3"
+                    maxlength="1000"
+                    rows="3"
+                    required
+                ></textarea>
+
+                <button id="appointment-button" type="submit">
+                    Submit appointment request
+                </button>
+            </form>
+
+            <div id="appointment-result" role="status"></div>
+        </section>
+
+        <footer>
+            <p>
+                Demonstration only. Not a real medical service.
+                Do not enter real patient or medical information.
+            </p>
+        </footer>
+
+    </main>
+
+    <script src="/static/js/app.js"></script>
+</body>
+</html>

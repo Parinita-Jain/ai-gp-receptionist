@@ -7,6 +7,14 @@ from app.services.conversation_service import ConversationService
 
 from app.api.appointments import router as appointments_router
 
+from pathlib import Path
+
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+FRONTEND_DIR = BASE_DIR / "frontend"
+
 app = FastAPI(
     title="AI GP Receptionist",
     description=(
@@ -14,6 +22,12 @@ app = FastAPI(
         "RAG and a language model."
     ),
     version="1.0.0",
+)
+
+app.mount(
+    "/static",
+    StaticFiles(directory=FRONTEND_DIR),
+    name="static",
 )
 
 # Create one shared conversation service for the application.
@@ -26,6 +40,4 @@ app.include_router(appointments_router)
 
 @app.get("/")
 def root():
-    return {
-        "message": "AI GP Receptionist API is running."
-    }
+    return FileResponse(FRONTEND_DIR / "index.html")

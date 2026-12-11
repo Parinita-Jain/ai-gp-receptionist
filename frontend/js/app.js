@@ -1,0 +1,209 @@
+// ==========================================
+// DOM ELEMENTS & STATE
+// ==========================================
+
+const chatForm = document.getElementById("chat-form");
+const messageInput = document.getElementById("message-input");
+const conversation = document.getElementById("conversation");
+const sendButton = document.getElementById("send-button");
+const connectionStatus = document.getElementById("connection-status");
+
+const micButton = document.getElementById("mic-button");
+const micStatus = document.getElementById("mic-status");
+const transcript = document.getElementById("transcript");
+
+let sessionId = crypto.randomUUID();
+
+// ==========================================
+// CHAT UI & MESSAGING
+// ==========================================
+
+function addMessage(text, sender) {
+    const message = document.createElement("div");
+    message.className = `message ${sender}-message`;
+
+    const label = document.createElement("div");
+    label.className = "message-label";
+    label.textContent = sender === "user" ? "You" : "AI Receptionist";
+
+    const paragraph = document.createElement("p");
+    paragraph.textContent = text;
+
+    message.appendChild(label);
+    message.appendChild(paragraph);
+
+    conversation.appendChild(message);
+    conversation.scrollTop = conversation.scrollHeight;
+}
+
+
+// ==========================================
+// TEXT-TO-SPEECH (TTS)
+// ==========================================
+
+function speakResponse(text) {
+    if (!("speechSynthesis" in window)) {
+        console.warn("Speech synthesis is not supported.");
+        return;
+    }
+
+    // Stop any previous speech.
+    window.speechSynthesis.cancel();
+
+    const utterance = new SpeechSynthesisUtterance(text);
+
+    utterance.lang = "en-IN";
+    utterance.rate = 1.0;
+    utterance.pitch = 1.0;
+    utterance.volume = 1.0;
+
+    utterance.onstart = () => {
+        connectionStatus.textContent = "Speaking...";
+    };
+
+    utterance.onend = () => {
+        connectionStatus.textContent = "Ready";
+    };
+
+    utterance.onerror = (event) => {
+        console.error("TTS error:", event.error);
+        connectionStatus.textContent = "Ready";
+    };
+
+    window.speechSynthesis.speak(utterance);
+}
+
+chatForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+
+    const message = messageInput.value.trim();
+
+    if (!message) return;
+
+    addMessage(message, "user");
+    messageInput.value = "";
+    sendButton.disabled = true;
+    connectionStatus.textContent = "Thinking...";
+
+    try {
+        const response = await fetch("/api/chat", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+                session_id: sessionId,
+                message: message,
+            }),
+        });
+
+        if (!response.ok) {
+            throw new Error(`Server returned ${response.status}`);
+        }
+
+        const data = await response.json();
+
+        addMessage(data.answer, "assistant");
+        speakResponse(data.answer);
+
+        connectionStatus.textContent =
+            data.status === "emergency" ? "Emergency response" : "Ready";
+
+    } catch (error) {
+        console.error("Chat error:", error);
+
+        addMessage(
+            "I'm sorry, but I'm unable to process your request right now. Please try again.",
+            "assistant"
+        );
+
+        connectionStatus.textContent = "Connection error";
+
+    } finally {
+        sendButton.disabled = false;
+        messageInput.focus();
+    }
+});
+
+// ==========================================
+// SPEECH-TO-TEXT (STT)
+// ==========================================
+
+const SpeechRecognition =
+    window.SpeechRecognition || window.webkitSpeechRecognition;
+
+let recognition = null;
+let isListening = false;
+
+if (SpeechRecognition) {
+    recognition = new SpeechRecognition();
+
+    recognition.lang = "en-IN";
+    recognition.continuous = false;
+    recognition.interimResults = true;
+
+    recognition.onstart = () => {
+        isListening = true;
+        micButton.textContent = "⏹ Stop listening";
+        micStatus.textContent = "Listening...";
+    };
+
+    recognition.onresult = (event) => {
+        let finalTranscript = "";
+        let interimTranscript = "";
+
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+            const text = event.results[i][0].transcript;
+
+            if (event.results[i].isFinal) {
+                finalTranscript += text;
+            } else {
+                interimTranscript += text;
+            }
+        }
+
+        transcript.textContent = finalTranscript || interimTranscript;
+
+        if (finalTranscript.trim()) {
+            messageInput.value = finalTranscript.trim();
+            chatForm.requestSubmit();
+        }
+    };
+
+    recognition.onerror = (event) => {
+        console.warn("Speech recognition:", event.error);
+
+        if (event.error === "no-speech") {
+            micStatus.textContent = "No speech detected. Please try again.";
+        } else if (event.error === "not-allowed") {
+            micStatus.textContent = "Microphone permission denied.";
+        } else {
+            micStatus.textContent = `Recognition error: ${event.error}`;
+        }
+
+        micButton.textContent = "🎤 Start speaking";
+    };
+
+    recognition.onend = () => {
+        isListening = false;
+        micButton.textContent = "🎤 Start speaking";
+
+        if (micStatus.textContent === "Listening...") {
+            micStatus.textContent = "Microphone is off";
+        }
+    };
+
+    micButton.addEventListener("click", () => {
+        if (isListening) {
+            recognition.stop();
+        } else {
+            transcript.textContent = "Listening for your speech...";
+            recognition.start();
+        }
+    });
+
+} else {
+    micButton.disabled = true;
+    micStatus.textContent =
+        "Speech recognition is not supported by this browser.";
+}
