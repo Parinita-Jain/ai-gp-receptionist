@@ -13,7 +13,8 @@ def conversation_service():
     llm_service = MagicMock()
 
     llm_service.generate_response.return_value = MagicMock(
-        supported=True,
+        grounded=True,
+        answered=True,
         answer="The practice opens at 9 AM.",
         reason="The opening hours are provided in the knowledge base.",
     )
@@ -36,7 +37,8 @@ def test_emergency_bypasses_retrieval_and_llm(conversation_service):
 
     assert result["status"] == "emergency"
     assert result["answer"] == get_emergency_response()
-    assert result["supported"] is None
+    assert result["grounded"] is None
+    assert result["answered"] is False
     assert result["sources"] == []
 
     retrieval.retrieve.assert_not_called()
@@ -70,9 +72,47 @@ def test_normal_message_calls_retrieval_and_llm(conversation_service):
 
     assert result["status"] == "completed"
     assert result["answer"] == "The practice opens at 9 AM."
-    assert result["supported"] is True
+    assert result["grounded"] is True
+    assert result["answered"] is True
     assert len(result["sources"]) == 1
     assert result["sources"][0]["id"] == 1
+
+
+def test_grounded_medical_refusal_is_not_answered(conversation_service):
+    service, retrieval, llm = conversation_service
+
+    retrieval.retrieve.return_value = [
+        {
+            "id": 2,
+            "content": "The receptionist cannot provide medical advice.",
+            "source": "practice_information.md",
+            "category": "Medical Policy",
+            "similarity": 0.85,
+        }
+    ]
+
+    refusal = (
+        "I cannot provide medical advice. "
+        "I can direct your question to a healthcare professional."
+    )
+
+    llm.generate_response.return_value = MagicMock(
+        grounded=True,
+        answered=False,
+        answer=refusal,
+        reason="The practice policy does not allow medical advice.",
+    )
+
+    result = service.process_message(
+        session_id="session-001",
+        message="What should I take for my headache?",
+    )
+
+    assert result["status"] == "completed"
+    assert result["grounded"] is True
+    assert result["answered"] is False
+    assert result["answer"] == refusal
+    assert len(result["sources"]) == 1
 
 
 def test_conversation_history_is_passed_to_llm(conversation_service):
@@ -167,5 +207,43 @@ def test_invalid_session_or_message_is_rejected(
     with pytest.raises(ValueError):
         service.process_message(session_id, message)
 
+    retrieval.retrieve.assert_not_called()
+    llm.generate_response.assert_not_called()
+
+def test_emergency_interrupts_active_appointment(conversation_service):
+    service, retrieval, llm = conversation_service
+
+    session_id = "appointment-emergency-session"
+
+    # Start an appointment workflow.
+    start_result = service.process_message(
+        session_id=session_id,
+        message="I want to book an appointment.",
+    )
+
+    assert start_result["status"] == "completed"
+
+    # Confirm that the appointment workflow is active.
+    assert (
+        session_id
+        in service.appointment_conversation_service.sessions
+    )
+
+    # An emergency must interrupt the appointment workflow.
+    result = service.process_message(
+        session_id=session_id,
+        message="I am having severe chest pain.",
+    )
+
+    assert result["status"] == "emergency"
+    assert result["answer"] == get_emergency_response()
+
+    # The active appointment state must be cleared.
+    assert (
+        session_id
+        not in service.appointment_conversation_service.sessions
+    )
+
+    # Emergency handling must bypass RAG and the LLM.
     retrieval.retrieve.assert_not_called()
     llm.generate_response.assert_not_called()

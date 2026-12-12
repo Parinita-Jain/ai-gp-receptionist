@@ -12,7 +12,39 @@ const micButton = document.getElementById("mic-button");
 const micStatus = document.getElementById("mic-status");
 const transcript = document.getElementById("transcript");
 
+const phoneCapture = document.getElementById("phone-capture");
+const voicePhoneNumber = document.getElementById("voice-phone-number");
+const usePhoneNumberButton = document.getElementById("use-phone-number");
+
 let sessionId = crypto.randomUUID();
+
+// ==========================================
+// DEDICATED PHONE NUMBER CAPTURE
+// ==========================================
+
+voicePhoneNumber.addEventListener("input", () => {
+    // Keep digits only and limit the value to 10 digits.
+    voicePhoneNumber.value = voicePhoneNumber.value
+        .replace(/\D/g, "")
+        .slice(0, 10);
+});
+
+usePhoneNumberButton.addEventListener("click", () => {
+    const phoneNumber = voicePhoneNumber.value.trim();
+
+    if (!/^[6-9]\d{9}$/.test(phoneNumber)) {
+        transcript.textContent =
+            "Please enter a valid 10-digit Indian mobile number.";
+        return;
+    }
+
+    // Send the number through the existing conversation.
+    messageInput.value = phoneNumber;
+    phoneCapture.hidden = true;
+    voicePhoneNumber.value = "";
+
+    chatForm.requestSubmit();
+});
 
 // ==========================================
 // CHAT UI & MESSAGING
@@ -104,6 +136,20 @@ chatForm.addEventListener("submit", async (event) => {
         const data = await response.json();
 
         addMessage(data.answer, "assistant");
+
+        // Show dedicated phone capture when requested by the receptionist.
+        
+        // Show dedicated phone capture based on backend workflow state.
+
+        if (data.expected_input === "phone") {
+            phoneCapture.hidden = false;
+            voicePhoneNumber.value = "";
+            voicePhoneNumber.focus();
+        } else {
+            phoneCapture.hidden = true;
+            voicePhoneNumber.value = "";
+        }
+
         speakResponse(data.answer);
 
         connectionStatus.textContent =
@@ -129,6 +175,11 @@ chatForm.addEventListener("submit", async (event) => {
 // SPEECH-TO-TEXT (STT)
 // ==========================================
 
+
+// ==========================================
+// SPEECH-TO-TEXT (STT)
+// ==========================================
+
 const SpeechRecognition =
     window.SpeechRecognition || window.webkitSpeechRecognition;
 
@@ -146,27 +197,43 @@ if (SpeechRecognition) {
         isListening = true;
         micButton.textContent = "⏹ Stop listening";
         micStatus.textContent = "Listening...";
+        transcript.textContent = "Listening for your speech...";
     };
 
+    
     recognition.onresult = (event) => {
         let finalTranscript = "";
         let interimTranscript = "";
 
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-            const text = event.results[i][0].transcript;
+        // Process every result in this recognition session.
+        for (let i = 0; i < event.results.length; i++) {
+            const recognisedText = event.results[i][0].transcript;
 
             if (event.results[i].isFinal) {
-                finalTranscript += text;
+                finalTranscript += recognisedText + " ";
             } else {
-                interimTranscript += text;
+                interimTranscript += recognisedText;
             }
         }
 
-        transcript.textContent = finalTranscript || interimTranscript;
+        const finalText = finalTranscript.trim();
 
-        if (finalTranscript.trim()) {
-            messageInput.value = finalTranscript.trim();
-            chatForm.requestSubmit();
+        if (finalText) {
+            if (!phoneCapture.hidden) {
+                // Extract digits when the receptionist is collecting a phone number.
+                voicePhoneNumber.value = finalText
+                    .replace(/\D/g, "")
+                    .slice(0, 10);
+            } else {
+                messageInput.value = finalText;
+            }
+
+            transcript.textContent =
+                `Recognised: "${finalText}". Please review and edit before sending.`;
+
+            micStatus.textContent = "Speech recognised. Review your message.";
+        } else if (interimTranscript.trim()) {
+            transcript.textContent = `Recognising: ${interimTranscript}`;
         }
     };
 
@@ -177,6 +244,8 @@ if (SpeechRecognition) {
             micStatus.textContent = "No speech detected. Please try again.";
         } else if (event.error === "not-allowed") {
             micStatus.textContent = "Microphone permission denied.";
+        } else if (event.error === "audio-capture") {
+            micStatus.textContent = "No microphone detected.";
         } else {
             micStatus.textContent = `Recognition error: ${event.error}`;
         }
@@ -198,7 +267,13 @@ if (SpeechRecognition) {
             recognition.stop();
         } else {
             transcript.textContent = "Listening for your speech...";
-            recognition.start();
+
+            try {
+                recognition.start();
+            } catch (error) {
+                console.warn("Unable to start recognition:", error);
+                micStatus.textContent = "Please wait a moment and try again.";
+            }
         }
     });
 
@@ -206,6 +281,8 @@ if (SpeechRecognition) {
     micButton.disabled = true;
     micStatus.textContent =
         "Speech recognition is not supported by this browser.";
+    transcript.textContent =
+        "You can use the text box below to communicate.";
 }
 
 

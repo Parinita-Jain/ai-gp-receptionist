@@ -31,7 +31,17 @@ class ChatResponse(BaseModel):
 
     session_id: str
     answer: str
-    supported: bool | None
+    grounded: bool | None
+    answered: bool | None
     reason: str
     status: Literal["completed", "emergency"]
     sources: list[SourceReference] = Field(default_factory=list)
+
+    expected_input: Literal[
+        "none",
+        "name",
+        "phone",
+        "date_time",
+        "reason",
+        "confirmation",
+    ] = "none"

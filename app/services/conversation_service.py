@@ -1,4 +1,3 @@
-
 from threading import Lock
 
 from app.core.safety import (
@@ -7,6 +6,10 @@ from app.core.safety import (
 )
 from app.services.llm_service import LLMService
 from app.services.retrieval_service import RetrievalService
+
+from app.services.appointment_conversation_service import (
+    AppointmentConversationService,
+)
 
 
 MAX_HISTORY_MESSAGES = 10
@@ -19,11 +22,16 @@ class ConversationService:
         self,
         retrieval_service: RetrievalService | None = None,
         llm_service: LLMService | None = None,
+        appointment_conversation_service: AppointmentConversationService | None = None,
     ):
         self.retrieval_service = (
             retrieval_service or RetrievalService()
         )
         self.llm_service = llm_service or LLMService()
+        self.appointment_conversation_service = (
+            appointment_conversation_service
+            or AppointmentConversationService()
+        )
 
         # In-memory conversation history, indexed by session ID.
         self.sessions: dict[str, list[dict[str, str]]] = {}
@@ -84,6 +92,8 @@ class ConversationService:
 
         # Step 1: Check for emergencies before normal processing.
         if detect_emergency(message):
+            self.appointment_conversation_service.cancel_session(session_id)
+            
             answer = get_emergency_response()
 
             self._save_turn(
@@ -95,16 +105,38 @@ class ConversationService:
             return {
                 "session_id": session_id,
                 "answer": answer,
-                "supported": None,
+                "grounded": None,
+                "answered": False,
                 "reason": "Emergency phrase detected. Normal processing skipped.",
                 "status": "emergency",
                 "sources": [],
             }
 
-        # Step 2: Get recent conversation history.
+        # Step 2: Handle structured appointment conversations.
+        appointment_result = (
+            self.appointment_conversation_service.process_message(
+                session_id=session_id,
+                message=message,
+            )
+        )
+
+        if appointment_result is not None:
+            self._save_turn(
+                session_id,
+                message,
+                appointment_result["answer"],
+            )
+
+            return {
+                "session_id": session_id,
+                **appointment_result,
+            }
+
+        # Step 3: Get recent conversation history.
         history = self._get_history(session_id)
 
-        # Step 3: Retrieve relevant knowledge.
+
+        # Step 4: Retrieve relevant knowledge.
         retrieved_chunks = self.retrieval_service.retrieve(
             query=message,
             top_k=3,
@@ -138,7 +170,8 @@ class ConversationService:
         return {
             "session_id": session_id,
             "answer": result.answer,
-            "supported": result.supported,
+            "grounded": result.grounded,
+            "answered": result.answered,
             "reason": result.reason,
             "status": "completed",
             "sources": sources,

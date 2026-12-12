@@ -7,6 +7,10 @@ from app.services.conversation_service import ConversationService
 
 from app.api.appointments import router as appointments_router
 
+from app.services.appointment_conversation_service import (
+    AppointmentConversationService,
+)
+
 from pathlib import Path
 
 from fastapi.responses import FileResponse
@@ -30,8 +34,17 @@ app.mount(
     name="static",
 )
 
-# Create one shared conversation service for the application.
-app.state.conversation_service = ConversationService()
+# Create one shared appointment workflow service.
+app.state.appointment_conversation_service = (
+    AppointmentConversationService()
+)
+
+# Inject the same instance into the conversation service.
+app.state.conversation_service = ConversationService(
+    appointment_conversation_service=(
+        app.state.appointment_conversation_service
+    )
+)
 
 # Register API routes.
 app.include_router(chat_router)

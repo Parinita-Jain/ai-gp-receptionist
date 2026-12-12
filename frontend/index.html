@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>AI GP Receptionist</title>
+    <title>AI GP Receptionist — Demo Riverside GP Practice</title>
     <link rel="stylesheet" href="/static/css/style.css">
 </head>
 <body>
@@ -13,7 +13,7 @@
             <div class="brand">
                 <div class="brand-icon">+</div>
                 <div>
-                    <h1>CarePoint Medical Practice</h1>
+                    <h1>Demo Riverside GP Practice</h1>
                     <p>AI GP Receptionist</p>
                 </div>
             </div>
@@ -24,7 +24,7 @@
         </header>
 
         <section class="welcome">
-            <h2>Good morning! How can I help you?</h2>
+            <h2>Welcome! How can I help you today?</h2>
             <p>
                 I'm your virtual GP receptionist. You can speak to me
                 or type your question.
@@ -41,12 +41,33 @@
                 <div class="message assistant-message">
                     <div class="message-label">AI Receptionist</div>
                     <p>
-                        Hello! Welcome to CarePoint Medical Practice.
+                        Hello! Welcome to Demo Riverside GP Practice..
                         I can help with practice information and appointment
                         requests. How may I assist you?
                     </p>
                 </div>
             </div>
+
+
+            <div id="phone-capture" hidden>
+                <label for="voice-phone-number">
+                    Enter or correct your 10-digit mobile number
+                </label>
+
+                <input
+                    id="voice-phone-number"
+                    type="tel"
+                    inputmode="numeric"
+                    maxlength="10"
+                    placeholder="Enter 10-digit mobile number"
+                    autocomplete="tel"
+                >
+
+                <button id="use-phone-number" type="button">
+                    Use this number
+                </button>
+            </div>
+
 
             <div id="transcript" class="transcript">
                 Your recognised speech will appear here.

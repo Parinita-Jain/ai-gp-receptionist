@@ -1,3 +1,4 @@
+
 import pytest
 from pydantic import ValidationError
 
@@ -58,7 +59,8 @@ def test_valid_completed_response():
     response = ChatResponse(
         session_id="session-001",
         answer="We are open Monday to Friday, 9 AM to 5 PM.",
-        supported=True,
+        grounded=True,
+        answered=True,
         reason="The opening hours are specified in the knowledge base.",
         status="completed",
         sources=[
@@ -72,21 +74,40 @@ def test_valid_completed_response():
     )
 
     assert response.status == "completed"
+    assert response.grounded is True
+    assert response.answered is True
     assert len(response.sources) == 1
+
+
+def test_valid_grounded_medical_refusal():
+    response = ChatResponse(
+        session_id="session-001",
+        answer="I cannot provide medical advice.",
+        grounded=True,
+        answered=False,
+        reason="The practice policy does not allow medical advice.",
+        status="completed",
+        sources=[],
+    )
+
+    assert response.grounded is True
+    assert response.answered is False
 
 
 def test_valid_emergency_response():
     response = ChatResponse(
         session_id="session-001",
         answer="Please contact your local emergency services immediately.",
-        supported=None,
+        grounded=None,
+        answered=False,
         reason="Emergency phrase detected.",
         status="emergency",
         sources=[],
     )
 
     assert response.status == "emergency"
-    assert response.supported is None
+    assert response.grounded is None
+    assert response.answered is False
 
 
 def test_invalid_response_status_rejected():
@@ -95,7 +116,8 @@ def test_invalid_response_status_rejected():
             {
                 "session_id": "session-001",
                 "answer": "Hello",
-                "supported": True,
+                "grounded": True,
+                "answered": True,
                 "reason": "Test",
                 "status": "pending",
                 "sources": [],
