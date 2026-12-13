@@ -1,4 +1,3 @@
-
 import re
 from datetime import datetime, time
 from threading import Lock
@@ -6,8 +5,8 @@ from zoneinfo import ZoneInfo
 
 from app.schemas.appointments import AppointmentRequest
 from app.services.appointment_service import AppointmentService
-
 from app.services.datetime_parser import DateTimeParserService
+
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -59,6 +58,132 @@ class AppointmentConversationService:
             "sources": [],
             "expected_input": expected_input,
         }
+    
+    @staticmethod
+    def _classify_confirmation(message: str) -> str | None:
+        """Classify natural affirmative and negative responses."""
+
+        normalized = message.lower().strip()
+
+        # Normalise apostrophes and punctuation.
+        normalized = normalized.replace("’", "'")
+        normalized = re.sub(r"(?<=[a-z])'(?=[a-z])", "", normalized)
+        normalized = re.sub(r"[^a-z0-9\s]", " ", normalized)
+        normalized = " ".join(normalized.split())
+
+        if not normalized:
+            return None
+
+        words = normalized.split()
+
+        # Define all phrases before performing classification.
+        negative_phrases = {
+            "no",
+            "no thanks",
+            "no thank you",
+            "incorrect",
+            "wrong",
+            "thats incorrect",
+            "that is incorrect",
+            "thats wrong",
+            "that is wrong",
+            "thats not correct",
+            "that is not correct",
+            "not correct",
+            "not right",
+            "not at all",
+            "i disagree",
+            "i dont agree",
+            "cancel",
+            "cancel it",
+            "cancel the request",
+            "stop",
+            "no thats not correct",
+            "no that is not correct",
+            "no its not correct",
+            "no it is not correct",
+        }
+
+        affirmative_phrases = {
+            "yes",
+            "yes yes",
+            "yes please",
+            "yes thank you",
+            "correct",
+            "thats correct",
+            "that is correct",
+            "its correct",
+            "it is correct",
+            "its correct yes",
+            "it is correct yes",
+            "agree",
+            "i agree",
+            "agree its correct",
+            "agree it is correct",
+            "yes thats correct",
+            "yes that is correct",
+            "yes its correct",
+            "yes it is correct",
+            "thats right",
+            "that is right",
+            "yes thats right",
+            "yes that is right",
+            "confirmed",
+            "absolutely",
+            "yes absolutely",
+            "thats fine",
+            "that is fine",
+            "looks good",
+            "sounds good",
+            "go ahead",
+            "please proceed",
+            "proceed",
+            "please submit",
+            "submit it",
+            "submit the request",
+        }
+
+        # Negative instructions take priority.
+        if normalized in negative_phrases:
+            return "no"
+
+        negative_instructions = (
+            "dont submit",
+            "do not submit",
+            "dont proceed",
+            "do not proceed",
+            "dont book",
+            "do not book",
+            "dont confirm",
+            "do not confirm",
+        )
+
+        if any(phrase in normalized for phrase in negative_instructions):
+            return "no"
+
+        # Recognise exact affirmative phrases.
+        if normalized in affirmative_phrases:
+            return "yes"
+
+        # Recognise longer affirmative responses.
+        affirmative_starts = {
+            "yes",
+            "yeah",
+            "yep",
+            "yup",
+            "sure",
+            "certainly",
+            "absolutely",
+            "correct",
+            "confirmed",
+            "agree",
+        }
+
+        if words[0] in affirmative_starts:
+            return "yes"
+
+        return None
+
 
     def _parse_phone(self, message: str) -> str | None:
         """Extract and validate an Indian mobile number."""
@@ -67,6 +192,7 @@ class AppointmentConversationService:
 
         if digits.startswith("91") and len(digits) == 12:
             digits = digits[2:]
+
         elif digits.startswith("0") and len(digits) == 11:
             digits = digits[1:]
 
@@ -105,7 +231,7 @@ class AppointmentConversationService:
             return None, "outside_hours"
 
         return value, None
-    
+
     def _parse_datetime(self, message: str) -> datetime | None:
         """Parse supported natural date/time formats into IST."""
 
@@ -154,6 +280,7 @@ class AppointmentConversationService:
         self,
         session_id: str,
         message: str,
+        known_patient_name: str | None = None,
     ) -> dict | None:
         """Handle appointment workflow messages."""
 
@@ -187,8 +314,16 @@ class AppointmentConversationService:
                     return None
 
                 self.sessions[session_id] = {
-                    "step": "collect_name",
-                    "patient_name": None,
+                    "step": (
+                        "collect_phone"
+                        if known_patient_name
+                        else "collect_patient_type"
+                    ),
+                    "patient_type": (
+                        "existing" if known_patient_name else None
+                    ),
+                    "patient_id": None,
+                    "patient_name": known_patient_name,
                     "phone_number": None,
                     "appointment_date": None,
                     "appointment_clock": None,
@@ -198,14 +333,26 @@ class AppointmentConversationService:
                     "reason": None,
                 }
 
+                if known_patient_name:
+                    return self._response(
+                        f"Certainly, {known_patient_name}. "
+                        "Could you provide your 10-digit Indian mobile number?",
+                        "Appointment request initiated with previously provided patient name.",
+                        "phone",
+                    )
+
                 return self._response(
-                    "Certainly. May I have your full name?",
+                    "Certainly. Are you a new or existing patient "
+                    "at Demo Riverside GP Practice?",
                     "Appointment request initiated.",
-                    "name",
+                    "patient_type",
                 )
 
             # Allow the caller to cancel the workflow.
-            if re.search(r"\b(cancel|stop|never mind)\b", lower_message):
+            if re.search(
+                r"\b(cancel|stop|never mind)\b",
+                lower_message,
+            ):
                 del self.sessions[session_id]
 
                 return self._response(
@@ -220,6 +367,267 @@ class AppointmentConversationService:
                 "collect_datetime",
                 "confirm_datetime",
             }
+
+            # Identify whether the patient is new or existing.
+            if step == "collect_patient_type":
+                normalized = re.sub(
+                    r"[^a-z\s]",
+                    " ",
+                    lower_message,
+                )
+                normalized = " ".join(normalized.split())
+
+                new_phrases = {
+                    "new",
+                    "new patient",
+                    "i am new",
+                    "im new",
+                    "first time",
+                    "first time patient",
+                    "never visited before",
+                }
+
+                existing_phrases = {
+                    "existing",
+                    "existing patient",
+                    "already registered",
+                    "already a patient",
+                    "registered patient",
+                    "i am existing",
+                    "im an existing patient",
+                }
+
+                if normalized in new_phrases:
+                    state["patient_type"] = "new"
+                    state["step"] = "collect_name"
+
+                    return self._response(
+                        "No problem. Who is the appointment for? "
+                        "Please provide the patient's full name.",
+                        "Caller identified as a new patient.",
+                        "name",
+                    )
+
+                if normalized in existing_phrases:
+                    state["patient_type"] = "existing"
+                    state["step"] = "collect_existing_lookup"
+
+                    return self._response(
+                        "Please provide the patient's Patient ID, "
+                        "or their registered 10-digit mobile number.",
+                        "Caller identified as an existing patient.",
+                        "patient_id_or_mobile",
+                    )
+
+                return self._response(
+                    "Please tell me whether the patient is new or "
+                    "already registered with our practice.",
+                    "Patient type could not be identified.",
+                    "patient_type",
+                )
+
+                        # Look up an existing patient by Patient ID or mobile.
+            if step == "collect_existing_lookup":
+                lookup = message.strip()
+
+                patient = None
+                matches = []
+
+                if re.fullmatch(r"DRGP-\d{6}", lookup, re.IGNORECASE):
+                    patient = self.appointment_service.find_patient_by_id(
+                        lookup
+                    )
+
+                    if patient is None:
+                        return self._response(
+                            "I couldn't find that Patient ID. "
+                            "Please check it and try again.",
+                            "Patient ID not found.",
+                            "patient_id_or_mobile",
+                        )
+
+                    matches = [patient]
+
+                else:
+                    phone = self._parse_phone(lookup)
+
+                    if not phone:
+                        return self._response(
+                            "Please provide a valid Patient ID "
+                            "or 10-digit Indian mobile number.",
+                            "Invalid patient lookup input.",
+                            "patient_id_or_mobile",
+                        )
+
+                    matches = (
+                        self.appointment_service.find_patients_by_phone(
+                            phone
+                        )
+                    )
+
+                    if not matches:
+                        return self._response(
+                            "I couldn't find a patient registered "
+                            "with that mobile number. Please check "
+                            "the number or provide a Patient ID.",
+                            "No patient found for mobile number.",
+                            "patient_id_or_mobile",
+                        )
+
+                if len(matches) == 1:
+                    patient = matches[0]
+
+                    state["patient_id"] = int(
+                        patient["patient_id"].split("-")[1]
+                    )
+                    state["patient_name"] = patient["patient_name"]
+                    state["phone_number"] = patient["phone_number"]
+                    state["step"] = "confirm_existing_patient"
+
+                    return self._response(
+                        f"I found the patient record for "
+                        f"{patient['patient_name']}. "
+                        "Is this the person the appointment is for?",
+                        "Existing patient identified; awaiting confirmation.",
+                        "confirmation",
+                    )
+
+                state["matching_patients"] = matches
+                state["step"] = "collect_existing_patient_selection"
+
+                patient_options = "; ".join(
+                    f"{p['patient_name']} "
+                    f"(Patient ID: {p['patient_id']})"
+                    for p in matches
+                )
+
+                return self._response(
+                    "I found multiple patients registered with "
+                    f"that mobile number: {patient_options}. "
+                    "Please tell me the patient's name or Patient ID "
+                    "for whom the appointment is required.",
+                    "Multiple family members found for mobile number.",
+                    "patient_selection",
+                )
+
+            # Select the correct family member.
+            if step == "collect_existing_patient_selection":
+                matches = state["matching_patients"]
+                selection = message.strip().casefold()
+
+                selected = next(
+                    (
+                        p for p in matches
+                        if p["patient_id"].casefold() == selection
+                    ),
+                    None,
+                )
+
+                if selected is None:
+                    name_matches = [
+                        p for p in matches
+                        if p["patient_name"].casefold() == selection
+                    ]
+
+                    if len(name_matches) == 1:
+                        selected = name_matches[0]
+
+                if selected is None:
+                    return self._response(
+                        "I couldn't identify the patient from that "
+                        "response. Please provide the exact patient "
+                        "name or Patient ID.",
+                        "Patient selection was ambiguous or invalid.",
+                        "patient_selection",
+                    )
+
+                state["patient_id"] = int(
+                    selected["patient_id"].split("-")[1]
+                )
+                state["patient_name"] = selected["patient_name"]
+                state["phone_number"] = selected["phone_number"]
+                state["step"] = "confirm_existing_patient"
+
+                return self._response(
+                    f"Is the appointment for "
+                    f"{selected['patient_name']}?",
+                    "Family member selected; awaiting confirmation.",
+                    "confirmation",
+                )
+
+            # Confirm the selected existing patient.
+            if step == "confirm_existing_patient":
+                confirmation = self._classify_confirmation(message)
+
+                if confirmation == "yes":
+                    state["step"] = "collect_datetime"
+
+                    return self._response(
+                        f"Thank you. The appointment is for "
+                        f"{state['patient_name']}. What date and time "
+                        "would you prefer?",
+                        "Existing patient confirmed.",
+                        "date_time",
+                    )
+
+                if confirmation == "no":
+                    state["patient_id"] = None
+                    state["patient_name"] = None
+                    state["phone_number"] = None
+                    state["step"] = "collect_existing_lookup"
+
+                    return self._response(
+                        "No problem. Please provide the correct "
+                        "Patient ID or registered mobile number.",
+                        "Existing patient selection rejected.",
+                        "patient_id_or_mobile",
+                    )
+
+                return self._response(
+                    "Please confirm whether the appointment is for "
+                    f"{state['patient_name']}. Say yes or no.",
+                    "Existing patient confirmation required.",
+                    "confirmation",
+                )
+
+            
+            # Confirm a new family member sharing an existing mobile number.
+            if step == "confirm_family_member":
+                confirmation = self._classify_confirmation(message)
+
+                if confirmation == "yes":
+                    state["patient_id"] = None
+                    state["patient_type"] = "new"
+                    state["step"] = "collect_datetime"
+
+                    return self._response(
+                        f"Thank you. I'll create a separate patient "
+                        f"record for {state['patient_name']} using "
+                        "this shared mobile number. What date and "
+                        "time would you prefer?",
+                        "New family member confirmed.",
+                        "date_time",
+                    )
+
+                if confirmation == "no":
+                    state["patient_name"] = None
+                    state["phone_number"] = None
+                    state["patient_id"] = None
+                    state["step"] = "collect_name"
+
+                    return self._response(
+                        "No problem. Please provide the correct "
+                        "patient's full name.",
+                        "Family relationship not confirmed; requesting corrected name.",
+                        "name",
+                    )
+
+                return self._response(
+                    f"Is {state['patient_name']} a family member "
+                    "sharing this mobile number? Please say yes or no.",
+                    "Family member confirmation required.",
+                    "confirmation",
+                )
 
             # Collect patient name.
             if step == "collect_name":
@@ -273,26 +681,94 @@ class AppointmentConversationService:
                     "confirmation",
                 )
 
-            # Confirm mobile number.
+            
+            # Confirm mobile number and check for an existing patient.
             if step == "confirm_phone":
-                if re.search(
-                    r"\b(yes|correct|right|confirm)\b",
-                    lower_message,
-                ):
+                confirmation = self._classify_confirmation(message)
+
+                if confirmation == "yes":
+                    matches = (
+                        self.appointment_service.find_patients_by_phone(
+                            state["phone_number"]
+                        )
+                    )
+
+                    exact_matches = [
+                        patient for patient in matches
+                        if patient["patient_name"].strip().casefold()
+                        == state["patient_name"].strip().casefold()
+                    ]
+
+                    # Exactly one matching patient: reuse the record.
+                    if len(exact_matches) == 1:
+                        patient = exact_matches[0]
+
+                        state["patient_id"] = int(
+                            patient["patient_id"].split("-")[1]
+                        )
+                        state["patient_name"] = patient["patient_name"]
+                        state["step"] = "confirm_existing_patient"
+
+                        return self._response(
+                            f"I found an existing patient record for "
+                            f"{patient['patient_name']}. "
+                            "Is this the person the appointment is for?",
+                            "Existing patient found using mobile number.",
+                            "confirmation",
+                        )
+
+                    # Multiple records with the same name and number.
+                    if len(exact_matches) > 1:
+                        state["matching_patients"] = exact_matches
+                        state["step"] = "collect_existing_patient_selection"
+
+                        patient_options = "; ".join(
+                            f"{p['patient_name']} "
+                            f"(Patient ID: {p['patient_id']})"
+                            for p in exact_matches
+                        )
+
+                        return self._response(
+                            "I found multiple matching patient records: "
+                            f"{patient_options}. Please provide the "
+                            "Patient ID for the correct person.",
+                            "Multiple matching patient records found.",
+                            "patient_selection",
+                        )
+
+                    # The number exists, but under another person's name.
+                    if matches:
+                        existing_names = ", ".join(
+                            sorted({
+                                patient["patient_name"]
+                                for patient in matches
+                            })
+                        )
+
+                        state["step"] = "confirm_family_member"
+
+                        return self._response(
+                            f"This mobile number is already registered "
+                            f"under {existing_names}. Is "
+                            f"{state['patient_name']} a family member "
+                            "who shares this mobile number?",
+                            "Different patient name found for shared mobile number.",
+                            "confirmation",
+                        )
+
+                    # No existing record: continue as a new patient.
+                    state["patient_id"] = None
                     state["step"] = "collect_datetime"
 
                     return self._response(
                         "Thank you. What date and time would you "
                         "prefer? For example, 15 December 2026 "
                         "at 10:30 AM.",
-                        "Mobile number confirmed.",
+                        "Mobile number confirmed; no existing patient found.",
                         "date_time",
                     )
 
-                if re.search(
-                    r"\b(no|incorrect|wrong)\b",
-                    lower_message,
-                ):
+                if confirmation == "no":
                     state["phone_number"] = None
                     state["step"] = "collect_phone"
 
@@ -310,161 +786,186 @@ class AppointmentConversationService:
                     "confirmation",
                 )
 
+
+            
             # Collect and clarify appointment date and time.
             if is_datetime_step:
-                    previous_date = state.get("appointment_date")
-                    previous_time = state.get("appointment_clock")
-                    previous_expression = state.get("datetime_expression")
+                previous_date = state.get("appointment_date")
+                previous_time = state.get("appointment_clock")
+                previous_expression = state.get("datetime_expression")
+                previous_clarification_question = state.get(
+                    "datetime_clarification_question"
+                )
 
-                    # A confirmation response should not be sent to Groq.
-                    if step == "confirm_datetime":
-                        if re.fullmatch(
-                            r"\s*(yes|yes please|correct|that's right|"
-                            r"that is right|confirm)\s*[.!]?\s*",
-                            lower_message,
-                        ):
-                            state["step"] = "collect_reason"
+                # Handle clear yes/no confirmations directly.
+                # Any other response may be a date/time correction,
+                # so allow the parser to interpret it.
+                if step == "confirm_datetime":
+                    confirmation = self._classify_confirmation(message)
 
-                            return self._response(
-                                "Thank you. Could you briefly tell me "
-                                "the reason for your appointment?",
-                                "Appointment date and time confirmed.",
-                                "reason",
-                            )
+                    if confirmation == "yes":
+                        state["step"] = "collect_reason"
 
-                        if re.fullmatch(
-                            r"\s*(no|no thanks|incorrect|wrong)\s*[.!]?\s*",
-                            lower_message,
-                        ):
-                            state["step"] = "collect_datetime"
+                        return self._response(
+                            "Thank you. Could you briefly tell me "
+                            "the reason for your appointment?",
+                            "Appointment date and time confirmed.",
+                            "reason",
+                        )
 
-                            return self._response(
-                                "No problem. What would you like to change "
-                                "about the date or time?",
-                                "Caller requested a date/time correction.",
-                                "date_time",
-                            )
+                    if confirmation == "no":
+                        state["step"] = "collect_datetime"
 
-                    # Retain the original expression when the caller
-                    # is clarifying or correcting the appointment.
-                    if step == "collect_datetime":
-                        if not previous_expression:
-                            state["datetime_expression"] = message
+                        return self._response(
+                            "No problem. What would you like to change "
+                            "about the date or time?",
+                            "Caller requested a date/time correction.",
+                            "date_time",
+                        )
 
-                        else:
-                            state["datetime_expression"] = (
-                                f"{previous_expression}; "
-                                f"Caller clarification: {message}"
-                            )
+                    # Do not return here. The caller may be correcting
+                    # the date or time rather than confirming it.
 
-                    parser_result = self.datetime_parser.parse(
-                        message=message,
-                        previous_date=previous_date,
-                        previous_time=previous_time,
-                        previous_expression=previous_expression,
-                        previous_clarification_question=(
-                            state.get("datetime_clarification_question")
-                        ),
+                # Preserve the original expression and caller's
+                # subsequent clarification/correction.
+                if not previous_expression:
+                    state["datetime_expression"] = message
+                else:
+                    state["datetime_expression"] = (
+                        f"{previous_expression}; "
+                        f"Caller clarification: {message}"
                     )
 
-                    if parser_result.status in {
-                        "needs_clarification",
-                        "unparseable",
-                    }:
-                        # Preserve any date or time the parser understood.
-                        if parser_result.appointment_date:
-                            state["appointment_date"] = (
-                                parser_result.appointment_date
-                            )
+                parser_result = self.datetime_parser.parse(
+                    message=message,
+                    previous_date=previous_date,
+                    previous_time=previous_time,
+                    previous_expression=previous_expression,
+                    previous_clarification_question=(
+                        previous_clarification_question
+                    ),
+                )
 
-                        if parser_result.appointment_time:
-                            state["appointment_clock"] = (
-                                parser_result.appointment_time
-                            )
-
-                        clarification_question = (
-                            parser_result.clarification_question
-                            or "Could you please repeat your preferred "
-                            "appointment date and time?"
+                # The parser needs more information or could not
+                # confidently interpret the caller's response.
+                if parser_result.status in {
+                    "needs_clarification",
+                    "unparseable",
+                }:
+                    if parser_result.appointment_date:
+                        state["appointment_date"] = (
+                            parser_result.appointment_date
                         )
 
-                        state["datetime_clarification_question"] = (
-                            clarification_question
+                    if parser_result.appointment_time:
+                        state["appointment_clock"] = (
+                            parser_result.appointment_time
                         )
 
-                        return self._response(
-                            clarification_question,
-                            "Appointment date/time requires clarification.",
-                            "date_time",
-                        )
-
-                    appointment_date = parser_result.appointment_date
-                    appointment_clock = parser_result.appointment_time
-
-                    if not appointment_date or not appointment_clock:
-                        return self._response(
-                            "Could you please clarify the date and exact time?",
-                            "Parsed appointment date/time is incomplete.",
-                            "date_time",
-                        )
-
-                    appointment_time, validation_error = (
-                        self._validate_appointment_datetime(
-                            appointment_date,
-                            appointment_clock,
-                        )
+                    clarification_question = (
+                        parser_result.clarification_question
+                        or "Could you please clarify your preferred "
+                        "appointment date and exact time?"
                     )
 
-                    if validation_error == "past":
-                        return self._response(
-                            "That date and time have already passed. "
-                            "Please suggest a future appointment.",
-                            "Requested appointment is in the past.",
-                            "date_time",
-                        )
-
-                    if validation_error == "closed_day":
-                        state["datetime_clarification_question"] = (
-                            "The practice is closed on weekends. "
-                            "Please suggest a Monday to Friday appointment."
-                        )
-                        return self._response(
-                            "The practice is closed on weekends. "
-                            "Please suggest a Monday to Friday appointment.",
-                            "Requested appointment falls on a weekend.",
-                            "date_time",
-                        )
-
-                    if validation_error == "outside_hours":
-                        return self._response(
-                            "The practice is open Monday to Friday, "
-                            "from 9 AM to 5 PM. Please suggest a time "
-                            "within those hours.",
-                            "Requested appointment is outside practice hours.",
-                            "date_time",
-                        )
-
-                    if validation_error:
-                        return self._response(
-                            "I couldn't validate that date and time. "
-                            "Could you please repeat your preference?",
-                            "Invalid appointment date/time.",
-                            "date_time",
-                        )
-
-                    state["appointment_date"] = appointment_date
-                    state["appointment_clock"] = appointment_clock
-                    state["appointment_time"] = appointment_time
-                    state["datetime_clarification_question"] = None
-                    state["step"] = "confirm_datetime"
+                    state["datetime_clarification_question"] = (
+                        clarification_question
+                    )
+                    state["step"] = "collect_datetime"
 
                     return self._response(
-                        "Just to confirm, you would prefer "
-                        f"{appointment_time.strftime('%A, %d %B %Y at %I:%M %p')}. "
-                        "Is that correct?",
-                        "Appointment date and time awaiting confirmation.",
-                        "confirmation",
+                        clarification_question,
+                        "Appointment date/time requires clarification.",
+                        "date_time",
                     )
+
+                appointment_date = parser_result.appointment_date
+                appointment_clock = parser_result.appointment_time
+
+                if not appointment_date or not appointment_clock:
+                    state["step"] = "collect_datetime"
+
+                    return self._response(
+                        "Could you please clarify the date and exact time?",
+                        "Parsed appointment date/time is incomplete.",
+                        "date_time",
+                    )
+
+                appointment_time, validation_error = (
+                    self._validate_appointment_datetime(
+                        appointment_date,
+                        appointment_clock,
+                    )
+                )
+
+                if validation_error == "past":
+                    state["datetime_clarification_question"] = (
+                        "That date and time have already passed. "
+                        "Please suggest a future appointment."
+                    )
+                    state["step"] = "collect_datetime"
+
+                    return self._response(
+                        state["datetime_clarification_question"],
+                        "Requested appointment is in the past.",
+                        "date_time",
+                    )
+
+                if validation_error == "closed_day":
+                    state["datetime_clarification_question"] = (
+                        "The practice is closed on weekends. "
+                        "Please suggest a Monday to Friday appointment."
+                    )
+                    state["step"] = "collect_datetime"
+
+                    return self._response(
+                        state["datetime_clarification_question"],
+                        "Requested appointment falls on a weekend.",
+                        "date_time",
+                    )
+
+                if validation_error == "outside_hours":
+                    state["datetime_clarification_question"] = (
+                        "The practice is open Monday to Friday, "
+                        "from 9 AM to 5 PM. Please suggest a time "
+                        "within those hours."
+                    )
+                    state["step"] = "collect_datetime"
+
+                    return self._response(
+                        state["datetime_clarification_question"],
+                        "Requested appointment is outside practice hours.",
+                        "date_time",
+                    )
+
+                if validation_error:
+                    state["datetime_clarification_question"] = (
+                        "I couldn't validate that date and time. "
+                        "Could you please repeat your preference?"
+                    )
+                    state["step"] = "collect_datetime"
+
+                    return self._response(
+                        state["datetime_clarification_question"],
+                        "Invalid appointment date/time.",
+                        "date_time",
+                    )
+
+                # The date and time are valid. Ask the caller to confirm.
+                state["appointment_date"] = appointment_date
+                state["appointment_clock"] = appointment_clock
+                state["appointment_time"] = appointment_time
+                state["datetime_clarification_question"] = None
+                state["step"] = "confirm_datetime"
+
+                return self._response(
+                    "Just to confirm, you would prefer "
+                    f"{appointment_time.strftime('%A, %d %B %Y at %I:%M %p')}. "
+                    "Is that correct?",
+                    "Appointment date and time awaiting confirmation.",
+                    "confirmation",
+                )
+
 
             # Collect reason for appointment.
             if step == "collect_reason":
@@ -499,10 +1000,9 @@ class AppointmentConversationService:
 
             # Submit appointment request after confirmation.
             if step == "confirm_submission":
-                if re.search(
-                    r"\b(no|cancel|stop|don't|do not)\b",
-                    lower_message,
-                ):
+                confirmation = self._classify_confirmation(message)
+
+                if confirmation == "no":
                     del self.sessions[session_id]
 
                     return self._response(
@@ -511,10 +1011,7 @@ class AppointmentConversationService:
                         "Caller declined final submission.",
                     )
 
-                if re.fullmatch(
-                    r"\s*(yes|yes please|confirm|submit|submit it|proceed)\s*[.!]?\s*",
-                    lower_message,
-                ):
+                if confirmation == "yes":
                     request = AppointmentRequest(
                         patient_name=state["patient_name"],
                         phone_number=state["phone_number"],
@@ -522,7 +1019,10 @@ class AppointmentConversationService:
                         reason=state["reason"],
                     )
 
-                    result = self.appointment_service.create_request(request)
+                    result = self.appointment_service.create_request(
+                        request,
+                        patient_id=state.get("patient_id"),
+                    )
 
                     del self.sessions[session_id]
 
@@ -539,8 +1039,8 @@ class AppointmentConversationService:
                     }
 
                 return self._response(
-                    "Please say yes to submit the request, "
-                    "or no to cancel it.",
+                    "Please confirm whether I should submit your "
+                    "appointment request. Please say yes or no.",
                     "Final submission confirmation required.",
                     "confirmation",
                 )

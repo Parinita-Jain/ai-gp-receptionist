@@ -1,3 +1,4 @@
+
 // ==========================================
 // DOM ELEMENTS & STATE
 // ==========================================
@@ -12,42 +13,15 @@ const micButton = document.getElementById("mic-button");
 const micStatus = document.getElementById("mic-status");
 const transcript = document.getElementById("transcript");
 
-const phoneCapture = document.getElementById("phone-capture");
-const voicePhoneNumber = document.getElementById("voice-phone-number");
-const usePhoneNumberButton = document.getElementById("use-phone-number");
-
 let sessionId = crypto.randomUUID();
+let recognition = null;
+let isListening = false;
+let isSubmittingVoice = false;
+let isChatRequestInProgress = false;
+
 
 // ==========================================
-// DEDICATED PHONE NUMBER CAPTURE
-// ==========================================
-
-voicePhoneNumber.addEventListener("input", () => {
-    // Keep digits only and limit the value to 10 digits.
-    voicePhoneNumber.value = voicePhoneNumber.value
-        .replace(/\D/g, "")
-        .slice(0, 10);
-});
-
-usePhoneNumberButton.addEventListener("click", () => {
-    const phoneNumber = voicePhoneNumber.value.trim();
-
-    if (!/^[6-9]\d{9}$/.test(phoneNumber)) {
-        transcript.textContent =
-            "Please enter a valid 10-digit Indian mobile number.";
-        return;
-    }
-
-    // Send the number through the existing conversation.
-    messageInput.value = phoneNumber;
-    phoneCapture.hidden = true;
-    voicePhoneNumber.value = "";
-
-    chatForm.requestSubmit();
-});
-
-// ==========================================
-// CHAT UI & MESSAGING
+// CHAT UI
 // ==========================================
 
 function addMessage(text, sender) {
@@ -79,7 +53,6 @@ function speakResponse(text) {
         return;
     }
 
-    // Stop any previous speech.
     window.speechSynthesis.cancel();
 
     const utterance = new SpeechSynthesisUtterance(text);
@@ -105,16 +78,25 @@ function speakResponse(text) {
     window.speechSynthesis.speak(utterance);
 }
 
+
+// ==========================================
+// CHAT API SUBMISSION
+// ==========================================
+
 chatForm.addEventListener("submit", async (event) => {
     event.preventDefault();
 
     const message = messageInput.value.trim();
 
-    if (!message) return;
+    if (!message || isChatRequestInProgress) return;
+
+    isChatRequestInProgress = true;
 
     addMessage(message, "user");
     messageInput.value = "";
+
     sendButton.disabled = true;
+    micButton.disabled = true;
     connectionStatus.textContent = "Thinking...";
 
     try {
@@ -137,43 +119,33 @@ chatForm.addEventListener("submit", async (event) => {
 
         addMessage(data.answer, "assistant");
 
-        // Show dedicated phone capture when requested by the receptionist.
-        
-        // Show dedicated phone capture based on backend workflow state.
-
-        if (data.expected_input === "phone") {
-            phoneCapture.hidden = false;
-            voicePhoneNumber.value = "";
-            voicePhoneNumber.focus();
-        } else {
-            phoneCapture.hidden = true;
-            voicePhoneNumber.value = "";
+        if (data.status === "emergency") {
+            connectionStatus.textContent = "Emergency response";
         }
 
         speakResponse(data.answer);
 
-        connectionStatus.textContent =
-            data.status === "emergency" ? "Emergency response" : "Ready";
-
     } catch (error) {
         console.error("Chat error:", error);
 
-        addMessage(
-            "I'm sorry, but I'm unable to process your request right now. Please try again.",
-            "assistant"
-        );
+        const errorMessage =
+            "I'm sorry, but I'm unable to process your request right now. Please try again.";
+
+        addMessage(errorMessage, "assistant");
+        speakResponse(errorMessage);
 
         connectionStatus.textContent = "Connection error";
 
     } finally {
+        isChatRequestInProgress = false;
+        isSubmittingVoice = false;
+
         sendButton.disabled = false;
+        micButton.disabled = !recognition;
+
         messageInput.focus();
     }
 });
-
-// ==========================================
-// SPEECH-TO-TEXT (STT)
-// ==========================================
 
 
 // ==========================================
@@ -182,9 +154,6 @@ chatForm.addEventListener("submit", async (event) => {
 
 const SpeechRecognition =
     window.SpeechRecognition || window.webkitSpeechRecognition;
-
-let recognition = null;
-let isListening = false;
 
 if (SpeechRecognition) {
     recognition = new SpeechRecognition();
@@ -195,18 +164,17 @@ if (SpeechRecognition) {
 
     recognition.onstart = () => {
         isListening = true;
+
         micButton.textContent = "⏹ Stop listening";
         micStatus.textContent = "Listening...";
         transcript.textContent = "Listening for your speech...";
     };
 
-    
     recognition.onresult = (event) => {
         let finalTranscript = "";
         let interimTranscript = "";
 
-        // Process every result in this recognition session.
-        for (let i = 0; i < event.results.length; i++) {
+        for (let i = event.resultIndex; i < event.results.length; i++) {
             const recognisedText = event.results[i][0].transcript;
 
             if (event.results[i].isFinal) {
@@ -218,27 +186,24 @@ if (SpeechRecognition) {
 
         const finalText = finalTranscript.trim();
 
-        if (finalText) {
-            if (!phoneCapture.hidden) {
-                // Extract digits when the receptionist is collecting a phone number.
-                voicePhoneNumber.value = finalText
-                    .replace(/\D/g, "")
-                    .slice(0, 10);
-            } else {
-                messageInput.value = finalText;
-            }
+        if (finalText && !isSubmittingVoice && !isChatRequestInProgress) {
+            isSubmittingVoice = true;
 
-            transcript.textContent =
-                `Recognised: "${finalText}". Please review and edit before sending.`;
+            messageInput.value = finalText;
 
-            micStatus.textContent = "Speech recognised. Review your message.";
+            transcript.textContent = `Recognised: "${finalText}"`;
+            micStatus.textContent = "Speech recognised. Sending...";
+
+            // Automatically submit recognised speech.
+            chatForm.requestSubmit();
+
         } else if (interimTranscript.trim()) {
             transcript.textContent = `Recognising: ${interimTranscript}`;
         }
     };
 
     recognition.onerror = (event) => {
-        console.warn("Speech recognition:", event.error);
+        console.warn("Speech recognition error:", event.error);
 
         if (event.error === "no-speech") {
             micStatus.textContent = "No speech detected. Please try again.";
@@ -246,15 +211,14 @@ if (SpeechRecognition) {
             micStatus.textContent = "Microphone permission denied.";
         } else if (event.error === "audio-capture") {
             micStatus.textContent = "No microphone detected.";
-        } else {
+        } else if (event.error !== "aborted") {
             micStatus.textContent = `Recognition error: ${event.error}`;
         }
-
-        micButton.textContent = "🎤 Start speaking";
     };
 
     recognition.onend = () => {
         isListening = false;
+
         micButton.textContent = "🎤 Start speaking";
 
         if (micStatus.textContent === "Listening...") {
@@ -263,102 +227,144 @@ if (SpeechRecognition) {
     };
 
     micButton.addEventListener("click", () => {
+        if (isChatRequestInProgress) return;
+
         if (isListening) {
             recognition.stop();
-        } else {
-            transcript.textContent = "Listening for your speech...";
+            return;
+        }
 
-            try {
-                recognition.start();
-            } catch (error) {
-                console.warn("Unable to start recognition:", error);
-                micStatus.textContent = "Please wait a moment and try again.";
-            }
+        try {
+            transcript.textContent = "Listening for your speech...";
+            recognition.start();
+
+        } catch (error) {
+            console.warn("Unable to start recognition:", error);
+            micStatus.textContent = "Please wait a moment and try again.";
         }
     });
 
 } else {
     micButton.disabled = true;
+
     micStatus.textContent =
         "Speech recognition is not supported by this browser.";
+
     transcript.textContent =
         "You can use the text box below to communicate.";
 }
 
 
 // ==========================================
-// APPOINTMENT REQUEST SUBMISSION
+// INITIAL SPOKEN GREETING
+// ==========================================
+
+// Attempt to speak the initial greeting when the page loads.
+// Some browsers may block automatic audio until user interaction.
+
+window.addEventListener("load", () => {
+    const greeting = conversation
+        .querySelector(".assistant-message p");
+
+    if (greeting) {
+        setTimeout(() => {
+            speakResponse(greeting.textContent.trim());
+        }, 700);
+    }
+});
+
+
+// ==========================================
+// APPOINTMENT REQUEST FORM
 // ==========================================
 
 const appointmentForm = document.getElementById("appointment-form");
-const appointmentButton = document.getElementById("appointment-button");
-const appointmentResult = document.getElementById("appointment-result");
 
-appointmentForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
+if (appointmentForm) {
+    const appointmentButton =
+        document.getElementById("appointment-button");
 
-    const patientName = document.getElementById("patient-name").value.trim();
-    const phoneNumber = document.getElementById("phone-number").value.trim();
-    const appointmentTime = document.getElementById("appointment-time").value;
-    const reason = document.getElementById("appointment-reason").value.trim();
+    const appointmentResult =
+        document.getElementById("appointment-result");
 
-    if (!appointmentTime) {
-        appointmentResult.textContent = "Please select an appointment date and time.";
-        return;
-    }
+    appointmentForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
 
-    // Convert the selected local date/time into an ISO UTC timestamp.
-    const appointmentDate = new Date(appointmentTime);
+        const patientName =
+            document.getElementById("patient-name").value.trim();
 
-    if (Number.isNaN(appointmentDate.getTime())) {
-        appointmentResult.textContent = "Please enter a valid appointment date and time.";
-        return;
-    }
+        const phoneNumber =
+            document.getElementById("phone-number").value.trim();
 
-    const appointmentPayload = {
-        patient_name: patientName,
-        phone_number: phoneNumber,
-        appointment_time: appointmentDate.toISOString(),
-        reason: reason,
-    };
+        const appointmentTime =
+            document.getElementById("appointment-time").value;
 
-    appointmentButton.disabled = true;
-    appointmentResult.textContent = "Submitting your appointment request...";
+        const reason =
+            document.getElementById("appointment-reason").value.trim();
 
-    try {
-        const response = await fetch("/api/appointments", {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-            },
-            body: JSON.stringify(appointmentPayload),
-        });
-
-        const data = await response.json();
-
-        if (!response.ok) {
-            throw new Error(
-                data.detail || "Unable to submit your appointment request."
-            );
+        if (!appointmentTime) {
+            appointmentResult.textContent =
+                "Please select an appointment date and time.";
+            return;
         }
 
+        const appointmentDate = new Date(appointmentTime);
+
+        if (Number.isNaN(appointmentDate.getTime())) {
+            appointmentResult.textContent =
+                "Please enter a valid appointment date and time.";
+            return;
+        }
+
+        const appointmentPayload = {
+            patient_name: patientName,
+            phone_number: phoneNumber,
+            appointment_time: appointmentDate.toISOString(),
+            reason: reason,
+        };
+
+        appointmentButton.disabled = true;
+
         appointmentResult.textContent =
-            `Request submitted successfully! Appointment ID: ${data.appointment_id}. ` +
-            `Status: ${data.status}. ${data.message}`;
+            "Submitting your appointment request...";
 
-        appointmentResult.style.color = "#18794e";
+        try {
+            const response = await fetch("/api/appointments", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                },
+                body: JSON.stringify(appointmentPayload),
+            });
 
-        appointmentForm.reset();
+            const data = await response.json();
 
-    } catch (error) {
-        console.error("Appointment submission error:", error);
+            if (!response.ok) {
+                throw new Error(
+                    data.detail ||
+                    "Unable to submit your appointment request."
+                );
+            }
 
-        appointmentResult.textContent =
-            error.message || "Unable to submit your request. Please try again.";
+            appointmentResult.textContent =
+                `Request submitted successfully! Appointment ID: ${data.appointment_id}. ` +
+                `Status: ${data.status}. ${data.message}`;
 
-        appointmentResult.style.color = "#c0392b";
+            appointmentResult.style.color = "#18794e";
 
-    } finally {
-        appointmentButton.disabled = false;
-    }
-});
+            appointmentForm.reset();
+
+        } catch (error) {
+            console.error("Appointment submission error:", error);
+
+            appointmentResult.textContent =
+                error.message ||
+                "Unable to submit your request. Please try again.";
+
+            appointmentResult.style.color = "#c0392b";
+
+        } finally {
+            appointmentButton.disabled = false;
+        }
+    });
+}

@@ -2,7 +2,7 @@
 from datetime import datetime
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import DateTime, Integer, String, Text, func
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.config import settings
@@ -34,16 +34,57 @@ class KnowledgeChunk(Base):
     )
 
 
+class Patient(Base):
+    """Stores the master registry of demo patients."""
+
+    __tablename__ = "patients"
+
+    id: Mapped[int] = mapped_column(
+        Integer,
+        primary_key=True,
+        index=True,
+    )
+
+    full_name: Mapped[str] = mapped_column(
+        String(150),
+        nullable=False,
+    )
+
+    phone_number: Mapped[str] = mapped_column(
+        String(30),
+        unique=True,
+        index=True,
+        nullable=False,
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
 class Appointment(Base):
-    """Stores synthetic GP appointment bookings."""
+    """Stores synthetic GP appointment requests."""
 
     __tablename__ = "appointments"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
 
+    # Nullable temporarily so existing appointments remain valid.
+    patient_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("patients.id"),
+        nullable=True,
+        index=True,
+    )
+
+    # Retained during migration for backward compatibility.
     patient_name: Mapped[str] = mapped_column(String(150), nullable=False)
 
-    phone_number: Mapped[str] = mapped_column(String(30), nullable=False)
+    phone_number: Mapped[str] = mapped_column(
+        String(30), index=True, nullable=False
+    )
 
     appointment_time: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

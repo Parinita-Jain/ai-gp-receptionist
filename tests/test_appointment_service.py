@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app.database.models import Appointment, Patient
 from app.schemas.appointments import AppointmentRequest
 from app.services.appointment_service import AppointmentService
 
@@ -20,13 +21,31 @@ def appointment_request():
     )
 
 
+def configure_new_patient_database(mock_db):
+    """Simulate inserting a patient followed by an appointment."""
+
+    mock_db.scalar.return_value = None
+    flush_count = 0
+
+    def assign_ids():
+        nonlocal flush_count
+        flush_count += 1
+
+        added_object = mock_db.add.call_args.args[0]
+
+        if isinstance(added_object, Patient):
+            added_object.id = 1
+        elif isinstance(added_object, Appointment):
+            added_object.id = 42
+
+    mock_db.flush.side_effect = assign_ids
+
+
 def test_create_appointment_request(appointment_request):
     service = AppointmentService()
 
     mock_db = MagicMock()
-    mock_db.flush.side_effect = (
-        lambda: setattr(mock_db.add.call_args.args[0], "id", 42)
-    )
+    configure_new_patient_database(mock_db)
 
     mock_transaction = MagicMock()
     mock_transaction.__enter__.return_value = mock_db
@@ -37,14 +56,28 @@ def test_create_appointment_request(appointment_request):
     ):
         result = service.create_request(appointment_request)
 
-    saved_appointment = mock_db.add.call_args.args[0]
+    saved_objects = [
+        call.args[0] for call in mock_db.add.call_args_list
+    ]
 
+    saved_patient = next(
+        obj for obj in saved_objects if isinstance(obj, Patient)
+    )
+    saved_appointment = next(
+        obj for obj in saved_objects if isinstance(obj, Appointment)
+    )
+
+    assert saved_patient.full_name == "Alex Morgan"
+    assert saved_patient.phone_number == "9876543210"
+
+    assert saved_appointment.patient_id == 1
     assert saved_appointment.patient_name == "Alex Morgan"
     assert saved_appointment.phone_number == "9876543210"
     assert saved_appointment.reason == "Routine consultation"
     assert saved_appointment.status == "pending"
 
     assert result.appointment_id == 42
+    assert result.patient_id == "DRGP-000001"
     assert result.status == "pending"
 
 
@@ -54,9 +87,7 @@ def test_appointment_request_returns_pending_message(
     service = AppointmentService()
 
     mock_db = MagicMock()
-    mock_db.flush.side_effect = (
-        lambda: setattr(mock_db.add.call_args.args[0], "id", 43)
-    )
+    configure_new_patient_database(mock_db)
 
     mock_transaction = MagicMock()
     mock_transaction.__enter__.return_value = mock_db
@@ -68,12 +99,14 @@ def test_appointment_request_returns_pending_message(
         result = service.create_request(appointment_request)
 
     assert "pending confirmation" in result.message.lower()
+    assert "DRGP-000001" in result.message
 
 
 def test_database_failure_is_propagated(appointment_request):
     service = AppointmentService()
 
     mock_db = MagicMock()
+    mock_db.scalar.return_value = None
     mock_db.flush.side_effect = RuntimeError(
         "Simulated database failure"
     )
@@ -88,3 +121,67 @@ def test_database_failure_is_propagated(appointment_request):
     ):
         with pytest.raises(RuntimeError):
             service.create_request(appointment_request)
+
+
+def test_find_patient_by_id():
+    service = AppointmentService()
+
+    patient = Patient(
+        id=1,
+        full_name="Rajesh Sharma",
+        phone_number="9876543210",
+    )
+
+    with patch(
+        "app.services.appointment_service.SessionLocal"
+    ) as mock_session:
+        mock_db = mock_session.return_value.__enter__.return_value
+        mock_db.get.return_value = patient
+
+        result = service.find_patient_by_id("DRGP-000001")
+
+    assert result["patient_id"] == "DRGP-000001"
+    assert result["patient_name"] == "Rajesh Sharma"
+    assert result["phone_number"] == "9876543210"
+
+
+def test_find_patients_by_phone():
+    service = AppointmentService()
+
+    patients = [
+        Patient(
+            id=1,
+            full_name="Rajesh Sharma",
+            phone_number="9876543210",
+        ),
+        Patient(
+            id=2,
+            full_name="Aarav Sharma",
+            phone_number="9876543210",
+        ),
+        Patient(
+            id=3,
+            full_name="Ananya Sharma",
+            phone_number="9876543210",
+        ),
+    ]
+
+    with patch(
+        "app.services.appointment_service.SessionLocal"
+    ) as mock_session:
+        mock_db = mock_session.return_value.__enter__.return_value
+        mock_db.scalars.return_value.all.return_value = patients
+
+        result = service.find_patients_by_phone("9876543210")
+
+    assert len(result) == 3
+    assert [p["patient_name"] for p in result] == [
+        "Rajesh Sharma",
+        "Aarav Sharma",
+        "Ananya Sharma",
+    ]
+    assert [p["patient_id"] for p in result] == [
+        "DRGP-000001",
+        "DRGP-000002",
+        "DRGP-000003",
+    ]

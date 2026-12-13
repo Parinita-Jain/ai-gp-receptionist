@@ -1,3 +1,4 @@
+import re
 from threading import Lock
 
 from app.core.safety import (
@@ -10,7 +11,6 @@ from app.services.retrieval_service import RetrievalService
 from app.services.appointment_conversation_service import (
     AppointmentConversationService,
 )
-
 
 MAX_HISTORY_MESSAGES = 10
 
@@ -35,6 +35,12 @@ class ConversationService:
 
         # In-memory conversation history, indexed by session ID.
         self.sessions: dict[str, list[dict[str, str]]] = {}
+
+        # Explicitly provided patient names, indexed by conversation ID.
+        self.patient_names: dict[str, str] = {}
+
+        # Repeat-prescription conversation state, indexed by session ID.
+        self.repeat_prescription_sessions: dict[str, dict] = {}
 
         # Protect shared session history from simultaneous access.
         self.lock = Lock()
@@ -74,11 +80,249 @@ class ConversationService:
             # Retain only the latest ten messages.
             self.sessions[session_id] = history[-MAX_HISTORY_MESSAGES:]
 
+    @staticmethod
+    def _extract_patient_name(message: str) -> str | None:
+        """Extract a name explicitly introduced by the caller."""
+
+        match = re.search(
+                r"\bmy name is\s+"
+                r"([A-Za-z][A-Za-z'’-]*(?:\s+[A-Za-z][A-Za-z'’-]*){0,3})"
+                r"(?=$|[,.!?])",
+                message,
+                flags=re.IGNORECASE,
+            )
+
+        if not match:
+                return None
+
+        return match.group(1).strip()
+
+    
+    def _process_repeat_prescription(
+        self,
+        session_id: str,
+        message: str,
+        known_patient_name: str | None = None,
+    ) -> dict | None:
+        """Handle a repeat-prescription request across multiple turns."""
+
+        state = self.repeat_prescription_sessions.get(session_id)
+
+        # Start a new repeat-prescription conversation.
+        if state is None:
+            if not re.search(
+                r"\b(repeat prescription|repeat prescription request|"
+                r"repeat medication)\b",
+                message,
+                re.IGNORECASE,
+            ):
+                return None
+
+            state = {
+                "step": "collect_name",
+                "patient_name": known_patient_name,
+                "medication_name": None,
+            }
+
+            self.repeat_prescription_sessions[session_id] = state
+
+            if known_patient_name:
+                state["step"] = "collect_medication"
+                answer = (
+                    f"Thank you, {known_patient_name}. "
+                    "Which medication would you like to request "
+                    "a repeat prescription for?"
+                )
+            else:
+                answer = (
+                    "Certainly. Could you please provide "
+                    "your full name?"
+                )
+
+            return {
+                "answer": answer,
+                "grounded": True,
+                "answered": False,
+                "reason": "Repeat-prescription request started.",
+                "status": "collecting_repeat_prescription",
+                "sources": [],
+            }
+
+        lower_message = message.lower().strip()
+
+        # Allow the caller to cancel at any stage.
+        if re.fullmatch(
+            r"(cancel|cancel it|never mind|nevermind|stop)",
+            lower_message.rstrip(".!?"),
+        ):
+            self.repeat_prescription_sessions.pop(session_id, None)
+
+            return {
+                "answer": (
+                    "No problem. I have stopped this repeat-prescription "
+                    "request. Is there anything else I can help you with?"
+                ),
+                "grounded": True,
+                "answered": True,
+                "reason": "Repeat-prescription request cancelled.",
+                "status": "completed",
+                "sources": [],
+            }
+
+        # Collect the patient's full name.
+        if state["step"] == "collect_name":
+            patient_name = self._extract_patient_name(message) or message.strip()
+
+            if not re.fullmatch(
+                r"[A-Za-z][A-Za-z'’-]*"
+                r"(?:\s+[A-Za-z][A-Za-z'’-]*){1,3}",
+                patient_name,
+            ):
+                return {
+                    "answer": "Could you please provide your full name?",
+                    "grounded": True,
+                    "answered": False,
+                    "reason": "A valid full name is required.",
+                    "status": "collecting_repeat_prescription",
+                    "sources": [],
+                }
+
+            state["patient_name"] = patient_name
+            state["step"] = "collect_medication"
+
+            answer = (
+                f"Thank you, {patient_name}. "
+                "Which medication would you like to request "
+                "a repeat prescription for?"
+            )
+
+            return {
+                "answer": answer,
+                "grounded": True,
+                "answered": False,
+                "reason": "Patient name collected.",
+                "status": "collecting_repeat_prescription",
+                "sources": [],
+            }
+
+        # Collect the medication name.
+        if state["step"] == "collect_medication":
+            if re.fullmatch(
+                r"(yes|no|okay|ok|thanks|thank you)",
+                lower_message.rstrip(".!?"),
+            ):
+                return {
+                    "answer": "Could you please tell me the name of the medication?",
+                    "grounded": True,
+                    "answered": False,
+                    "reason": "Medication name is still required.",
+                    "status": "collecting_repeat_prescription",
+                    "sources": [],
+                }
+
+            state["medication_name"] = message.strip()
+            state["step"] = "confirm"
+
+            answer = (
+                f"Just to confirm, {state['patient_name']}, "
+                f"you are requesting a repeat prescription for "
+                f"{state['medication_name']}. Is that correct?"
+            )
+
+            return {
+                "answer": answer,
+                "grounded": True,
+                "answered": False,
+                "reason": "Repeat-prescription details collected.",
+                "status": "collecting_repeat_prescription",
+                "sources": [],
+            }
+
+        # Confirm the collected details.
+        if state["step"] == "confirm":
+            affirmative = {
+                "yes",
+                "yes please",
+                "correct",
+                "that's correct",
+                "that is correct",
+                "yes that's correct",
+                "yes that is correct",
+                "please proceed",
+                "go ahead",
+                "submit it",
+            }
+
+            negative = {
+                "no",
+                "no thanks",
+                "incorrect",
+                "that's incorrect",
+                "that is incorrect",
+                "that's wrong",
+                "that is wrong",
+            }
+
+            normalized = message.lower().strip().rstrip(".!?")
+
+            if normalized in negative:
+                state["step"] = "collect_medication"
+                state["medication_name"] = None
+
+                return {
+                    "answer": (
+                        "No problem. Please tell me the correct "
+                        "medication name."
+                    ),
+                    "grounded": True,
+                    "answered": False,
+                    "reason": "Caller rejected the medication details.",
+                    "status": "collecting_repeat_prescription",
+                    "sources": [],
+                }
+
+            if normalized not in affirmative:
+                return {
+                    "answer": (
+                        "Please confirm whether the repeat-prescription "
+                        "details are correct. You can say yes or no."
+                    ),
+                    "grounded": True,
+                    "answered": False,
+                    "reason": "Confirmation is required.",
+                    "status": "collecting_repeat_prescription",
+                    "sources": [],
+                }
+
+            patient_name = state["patient_name"]
+            medication_name = state["medication_name"]
+
+            self.repeat_prescription_sessions.pop(session_id, None)
+
+            return {
+                "answer": (
+                    f"Thank you, {patient_name}. I have captured your "
+                    f"request for a repeat prescription of "
+                    f"{medication_name} in this demo. It has not been "
+                    "sent to a pharmacy or the practice. Please contact "
+                    "the practice team to complete your request."
+                ),
+                "grounded": True,
+                "answered": False,
+                "reason": "Demo repeat-prescription conversation completed; no external submission.",
+                "status": "completed",
+                "sources": [],
+            }
+
+        return None
+
+
     def process_message(
         self,
         session_id: str,
         message: str,
-    ) -> dict:
+        known_patient_name: str | None = None,
+    ) -> dict | None:
         """Process one user message and return the receptionist response."""
 
         if not session_id or not session_id.strip():
@@ -89,6 +333,12 @@ class ConversationService:
 
         session_id = session_id.strip()
         message = message.strip()
+
+        extracted_name = self._extract_patient_name(message)
+
+        if extracted_name:
+            with self.lock:
+                self.patient_names[session_id] = extracted_name
 
         # Step 1: Check for emergencies before normal processing.
         if detect_emergency(message):
@@ -112,11 +362,37 @@ class ConversationService:
                 "sources": [],
             }
 
+        # Step 2: Handle repeat-prescription conversations.
+        with self.lock:
+            known_patient_name = self.patient_names.get(session_id)
+
+        repeat_result = self._process_repeat_prescription(
+            session_id=session_id,
+            message=message,
+            known_patient_name=known_patient_name,
+        )
+
+        if repeat_result is not None:
+            self._save_turn(
+                session_id,
+                message,
+                repeat_result["answer"],
+            )
+
+            return {
+                "session_id": session_id,
+                **repeat_result,
+            }
+
         # Step 2: Handle structured appointment conversations.
+        with self.lock:
+            known_patient_name = self.patient_names.get(session_id)
+
         appointment_result = (
             self.appointment_conversation_service.process_message(
                 session_id=session_id,
                 message=message,
+                known_patient_name=known_patient_name,
             )
         )
 

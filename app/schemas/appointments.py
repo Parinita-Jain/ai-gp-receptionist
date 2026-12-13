@@ -43,11 +43,14 @@ class AppointmentRequest(BaseModel):
         return value
 
 
+
 class AppointmentResponse(BaseModel):
     """Response after an appointment request is recorded."""
 
     appointment_id: int
+    patient_id: str
     patient_name: str
     appointment_time: datetime
     status: str
     message: str
+

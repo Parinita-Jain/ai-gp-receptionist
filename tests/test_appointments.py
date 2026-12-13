@@ -58,6 +58,7 @@ def test_empty_reason_rejected():
 def test_valid_appointment_response():
     response = AppointmentResponse(
         appointment_id=1,
+        patient_id="DRGP-000001",
         patient_name="Alex Morgan",
         appointment_time=datetime(
             2027, 1, 15, 10, 30,
@@ -68,4 +69,5 @@ def test_valid_appointment_response():
     )
 
     assert response.appointment_id == 1
+    assert response.patient_id == "DRGP-000001"
     assert response.status == "pending"

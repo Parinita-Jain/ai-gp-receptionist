@@ -199,6 +199,12 @@ class DateTimeParserService:
         ) -> DateTimeParseResult | None:
         """Parse explicit dates and AM/PM times without using Groq."""
 
+        message = re.sub(
+            r"\b(a|p)\s*\.?\s*m\s*\.?",
+            lambda match: f"{match.group(1).upper()}M",
+            message,
+            flags=re.IGNORECASE,
+        )
 
         # Handle relative dates with explicit AM/PM times.
         relative_patterns = [
@@ -258,8 +264,18 @@ class DateTimeParserService:
         # Handle weekday expressions with explicit AM/PM times.
         weekday_patterns = [
             (
+                r"^\s*"
+                r"(?P<weekday>Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)"
+                r"\s+(?:(?:morning|afternoon|evening|night)\s+)?"
+                r"(?:at\s+)?"
+                r"(?P<hour>\d{1,2})"
+                r"(?::(?P<minute>\d{2}))?\s*"
+                r"(?P<period>AM|PM)\s*[.!]?\s*$",
+                "upcoming",
+            ),
+            (
                 r"^\s*next\s+"
-                r"(?P<weekday>Monday|Tuesday|Wednesday|Thursday|Friday)"
+                r"(?P<weekday>Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)"
                 r"\s+(?:at\s+)?"
                 r"(?P<hour>\d{1,2})"
                 r"(?::(?P<minute>\d{2}))?\s*"
@@ -267,13 +283,22 @@ class DateTimeParserService:
                 "next",
             ),
             (
-                r"^\s*(?:this|coming)\s+"
-                r"(?P<weekday>Monday|Tuesday|Wednesday|Thursday|Friday)"
+                r"^\s*this\s+"
+                r"(?P<weekday>Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)"
                 r"\s+(?:at\s+)?"
                 r"(?P<hour>\d{1,2})"
                 r"(?::(?P<minute>\d{2}))?\s*"
                 r"(?P<period>AM|PM)\s*[.!]?\s*$",
                 "this",
+            ),
+            (
+                r"^\s*coming\s+"
+                r"(?P<weekday>Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)"
+                r"\s+(?:at\s+)?"
+                r"(?P<hour>\d{1,2})"
+                r"(?::(?P<minute>\d{2}))?\s*"
+                r"(?P<period>AM|PM)\s*[.!]?\s*$",
+                "coming",
             ),
         ]
 
@@ -283,6 +308,8 @@ class DateTimeParserService:
             "Wednesday": 2,
             "Thursday": 3,
             "Friday": 4,
+            "Saturday": 5,
+            "Sunday": 6,
         }
 
         for pattern, interpretation in weekday_patterns:
@@ -301,11 +328,40 @@ class DateTimeParserService:
                     match.group("weekday").capitalize()
                 ]
 
+                time_text = (
+                    f"{match.group('hour')}:"
+                    f"{match.group('minute') or '00'} "
+                    f"{match.group('period').upper()}"
+                )
+
+                time_value = datetime.strptime(
+                    time_text,
+                    "%I:%M %p",
+                )
+
+                now = datetime.now(IST)
+                now_date = now.date()
+
                 days_ahead = (
                     target_weekday - now_date.weekday()
                 ) % 7
 
-                if interpretation == "next" and days_ahead == 0:
+                if interpretation in ("next", "coming") and days_ahead == 0:
+                    days_ahead = 7
+
+                # For a standalone weekday, use today only if the requested
+                # time is still in the future. Otherwise, use next week's day.
+                if interpretation == "upcoming" and days_ahead == 0:
+                    requested_time = time_value.time()
+
+                    if requested_time <= now.time().replace(tzinfo=None):
+                        days_ahead = 7
+
+                appointment_date = (
+                    now_date + timedelta(days=days_ahead)
+                )
+
+                if interpretation in ("next", "coming") and days_ahead == 0:
                     days_ahead = 7
 
                 appointment_date = (
@@ -337,7 +393,7 @@ class DateTimeParserService:
         # ranged, or missing. Do not let Groq decide the calendar date.
         weekday_date_match = re.fullmatch(
             r"\s*(?P<interpretation>next|this|coming)\s+"
-            r"(?P<weekday>Monday|Tuesday|Wednesday|Thursday|Friday)"
+            r"(?P<weekday>Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)"
             r"(?:\s+.*)?",
             message,
             flags=re.IGNORECASE,
@@ -802,25 +858,20 @@ class DateTimeParserService:
             """
 
 
-        # Use deterministic parsing only for standalone expressions.
-        # If previous conversation context exists, use Groq so that
-        # corrections and clarifications are interpreted correctly.
-        has_previous_context = any(
-            [
-                previous_date,
-                previous_time,
-                previous_expression,
-                previous_clarification_question,
-            ]
+        # Always attempt deterministic parsing first.
+        # Use it only when it produces a complete date and time.
+        # Otherwise, retain Groq for contextual clarifications.
+        deterministic_result = self._try_deterministic_parse(
+            message
         )
 
-        if not has_previous_context:
-            deterministic_result = self._try_deterministic_parse(
-                message
-            )
-
-            if deterministic_result is not None:
-                return deterministic_result
+        if (
+            deterministic_result is not None
+            and deterministic_result.status == "parsed"
+            and deterministic_result.appointment_date
+            and deterministic_result.appointment_time
+        ):
+            return deterministic_result
 
         user_prompt = (
             f"{current_context}\n"

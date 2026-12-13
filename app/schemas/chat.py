@@ -44,4 +44,7 @@ class ChatResponse(BaseModel):
         "date_time",
         "reason",
         "confirmation",
+        "patient_type",
+        "patient_id_or_mobile",
+        "patient_selection",
     ] = "none"

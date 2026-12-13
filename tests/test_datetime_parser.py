@@ -660,3 +660,45 @@ def test_parser_preserves_date_when_approximate_time_is_clarified():
     assert result.appointment_date == "2027-12-15"
     assert result.appointment_time == "15:30"
     assert mock_client.call_count == 1
+
+@pytest.mark.parametrize(
+    "expression, expected_time",
+    [
+        ("tomorrow at 11:00 a.m.", "11:00"),
+        ("tomorrow 11:00 AM", "11:00"),
+        ("tomorrow at 3:30 p.m.", "15:30"),
+    ],
+)
+def test_parser_handles_tomorrow_with_am_pm_variations(
+    expression,
+    expected_time,
+):
+    parser = DateTimeParserService.__new__(DateTimeParserService)
+
+    result = parser.parse(expression)
+
+    expected_date = (
+        datetime.now(ZoneInfo("Asia/Kolkata")).date()
+        + timedelta(days=1)
+    )
+
+    assert result.status == "parsed"
+    assert result.appointment_date == expected_date.strftime("%Y-%m-%d")
+    assert result.appointment_time == expected_time
+
+def test_coming_sunday_on_sunday_means_following_sunday():
+    parser = DateTimeParserService.__new__(DateTimeParserService)
+
+    result = parser.parse("coming Sunday at 11:00 AM")
+
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+
+    days_until_sunday = (6 - today.weekday()) % 7
+    if days_until_sunday == 0:
+        days_until_sunday = 7
+
+    expected_date = today + timedelta(days=days_until_sunday)
+
+    assert result.status == "parsed"
+    assert result.appointment_date == expected_date.strftime("%Y-%m-%d")
+    assert result.appointment_time == "11:00"

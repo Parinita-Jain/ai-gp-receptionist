@@ -197,18 +197,20 @@ def test_health_endpoint(client):
 
 
 class FakeAppointmentService:
+    
     def create_request(self, request):
         return AppointmentResponse(
             appointment_id=123,
+            patient_id="DRGP-000001",
             patient_name=request.patient_name,
             appointment_time=request.appointment_time,
             status="pending",
             message=(
                 "Your appointment request has been recorded. "
+                "Your Patient ID is DRGP-000001. "
                 "It is pending confirmation by the practice."
             ),
         )
-
 
 def test_appointment_endpoint_success(client, monkeypatch):
     monkeypatch.setattr(

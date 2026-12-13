@@ -16,6 +16,9 @@ from zoneinfo import ZoneInfo
 def create_test_service():
     appointment_service = MagicMock()
 
+    appointment_service.find_patients_by_phone.return_value = []
+    appointment_service.find_patient_by_id.return_value = None
+
     appointment_service.create_request.return_value = SimpleNamespace(
         appointment_id=101,
         message=(
@@ -69,15 +72,51 @@ def test_explicit_booking_requests_start_workflow(message):
     result = service.process_message("booking-test", message)
 
     assert result is not None
-    assert "full name" in result["answer"].lower()
-    assert service.sessions["booking-test"]["step"] == "collect_name"
+    assert "new or existing" in result["answer"].lower()
+    assert result["expected_input"] == "patient_type"
+    assert service.sessions["booking-test"]["step"] == "collect_patient_type"
+
+
+def test_booking_skips_name_collection_when_name_is_known():
+    service, _ = create_test_service()
+
+    result = service.process_message(
+        "known-name-session",
+        "I want to book an appointment",
+        known_patient_name="Alex Morgan",
+    )
+
+    assert service.sessions["known-name-session"]["patient_name"] == "Alex Morgan"
+    assert service.sessions["known-name-session"]["step"] == "collect_phone"
+    assert result["expected_input"] == "phone"
+    assert "Alex Morgan" in result["answer"]
+    assert "mobile number" in result["answer"].lower()
+
+
+def test_booking_asks_for_name_when_name_is_not_known():
+    service, _ = create_test_service()
+
+    result = service.process_message(
+        "unknown-name-session",
+        "I want to book an appointment",
+    )
+
+    assert service.sessions["unknown-name-session"]["patient_name"] is None
+    assert service.sessions["unknown-name-session"]["step"] == "collect_patient_type"
+    assert result["expected_input"] == "patient_type"
+    assert "new or existing" in result["answer"].lower()
 
 
 def start_booking(service):
-    """Start a booking and provide a patient name."""
+    """Start a booking and select the new-patient path."""
     service.process_message(
         "test-session",
         "I want to book an appointment",
+    )
+
+    service.process_message(
+        "test-session",
+        "new",
     )
 
 
@@ -474,3 +513,197 @@ def test_multiple_datetime_clarifications_preserve_context():
         service.sessions["test-session"]["datetime_clarification_question"]
         is None
     )
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "yes",
+        "yes please",
+        "it's correct, yes",
+        "agree, it's correct",
+        "yes, that's correct",
+        "I agree",
+        "that is right",
+        "that's right",
+        "correct",
+    ],
+)
+def test_natural_affirmative_datetime_confirmations(message):
+    service, _ = create_test_service()
+
+    appointment_date = datetime.now(
+        ZoneInfo("Asia/Kolkata")
+    ).date() + timedelta(days=1)
+
+    while appointment_date.weekday() >= 5:
+        appointment_date += timedelta(days=1)
+
+    service.datetime_parser.parse.return_value = DateTimeParseResult(
+        status="parsed",
+        appointment_date=appointment_date.strftime("%Y-%m-%d"),
+        appointment_time="10:30",
+    )
+
+    start_booking(service)
+    service.process_message("test-session", "Alex Morgan")
+    service.process_message("test-session", "9000000000")
+    service.process_message("test-session", "yes")
+
+    service.process_message(
+        "test-session",
+        "Tomorrow at 10:30 AM",
+    )
+
+    result = service.process_message("test-session", message)
+
+    assert service.sessions["test-session"]["step"] == "collect_reason"
+    assert result["expected_input"] == "reason"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "no",
+        "no thanks",
+        "that's incorrect",
+        "that is wrong",
+        "no, that's not correct",
+    ],
+)
+def test_natural_negative_datetime_confirmations(message):
+    service, _ = create_test_service()
+
+    appointment_date = datetime.now(
+        ZoneInfo("Asia/Kolkata")
+    ).date() + timedelta(days=1)
+
+    while appointment_date.weekday() >= 5:
+        appointment_date += timedelta(days=1)
+
+    service.datetime_parser.parse.return_value = DateTimeParseResult(
+        status="parsed",
+        appointment_date=appointment_date.strftime("%Y-%m-%d"),
+        appointment_time="10:30",
+    )
+
+    start_booking(service)
+    service.process_message("test-session", "Alex Morgan")
+    service.process_message("test-session", "9000000000")
+    service.process_message("test-session", "yes")
+
+    service.process_message(
+        "test-session",
+        "Tomorrow at 10:30 AM",
+    )
+
+    result = service.process_message("test-session", message)
+
+    assert service.sessions["test-session"]["step"] == "collect_datetime"
+    assert result["expected_input"] == "date_time"
+
+def test_existing_patient_lookup_by_patient_id():
+    service, appointment_service = create_test_service()
+
+    appointment_service.find_patient_by_id.return_value = {
+        "patient_id": "DRGP-000001",
+        "patient_name": "Alex Morgan",
+        "phone_number": "9000000000",
+    }
+
+    service.process_message(
+        "test-session",
+        "I want to book an appointment",
+    )
+    service.process_message("test-session", "existing")
+
+    result = service.process_message(
+        "test-session",
+        "DRGP-000001",
+    )
+
+    assert "Alex Morgan" in result["answer"]
+    assert service.sessions["test-session"]["step"] == (
+        "confirm_existing_patient"
+    )
+
+    result = service.process_message("test-session", "yes")
+
+    assert service.sessions["test-session"]["patient_id"] == 1
+    assert service.sessions["test-session"]["patient_name"] == "Alex Morgan"
+    assert service.sessions["test-session"]["phone_number"] == "9000000000"
+    assert service.sessions["test-session"]["step"] == "collect_datetime"
+
+
+def test_existing_patient_lookup_with_shared_family_mobile():
+    service, appointment_service = create_test_service()
+
+    appointment_service.find_patients_by_phone.return_value = [
+        {
+            "patient_id": "DRGP-000001",
+            "patient_name": "Alex Morgan",
+            "phone_number": "9000000000",
+        },
+        {
+            "patient_id": "DRGP-000002",
+            "patient_name": "Jamie Morgan",
+            "phone_number": "9000000000",
+        },
+    ]
+
+    service.process_message(
+        "test-session",
+        "I want to book an appointment",
+    )
+    service.process_message("test-session", "existing")
+
+    result = service.process_message(
+        "test-session",
+        "9000000000",
+    )
+
+    assert "Alex Morgan" in result["answer"]
+    assert "Jamie Morgan" in result["answer"]
+    assert service.sessions["test-session"]["step"] == (
+        "collect_existing_patient_selection"
+    )
+
+    result = service.process_message("test-session", "Jamie Morgan")
+
+    assert "Jamie Morgan" in result["answer"]
+    assert service.sessions["test-session"]["step"] == (
+        "confirm_existing_patient"
+    )
+
+    service.process_message("test-session", "yes")
+
+    assert service.sessions["test-session"]["patient_id"] == 2
+    assert service.sessions["test-session"]["patient_name"] == "Jamie Morgan"
+    assert service.sessions["test-session"]["phone_number"] == "9000000000"
+    assert service.sessions["test-session"]["step"] == "collect_datetime"
+
+def test_existing_patient_id_is_passed_when_submitting_appointment():
+    service, appointment_service = create_test_service()
+
+    appointment_time = datetime(
+        2026, 12, 15, 10, 30,
+        tzinfo=ZoneInfo("Asia/Kolkata"),
+    )
+
+    service.sessions["test-session"] = {
+        "step": "confirm_submission",
+        "patient_id": 2,
+        "patient_name": "Jamie Morgan",
+        "phone_number": "9000000000",
+        "appointment_time": appointment_time,
+        "reason": "Routine consultation",
+    }
+
+    service.process_message("test-session", "yes")
+
+    appointment_service.create_request.assert_called_once()
+
+    call_args = appointment_service.create_request.call_args
+
+    assert call_args.kwargs["patient_id"] == 2
+    assert call_args.args[0].patient_name == "Jamie Morgan"

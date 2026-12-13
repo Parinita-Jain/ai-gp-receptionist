@@ -247,3 +247,61 @@ def test_emergency_interrupts_active_appointment(conversation_service):
     # Emergency handling must bypass RAG and the LLM.
     retrieval.retrieve.assert_not_called()
     llm.generate_response.assert_not_called()
+
+
+def test_patient_name_is_carried_into_appointment_workflow():
+    retrieval_service = MagicMock()
+    llm_service = MagicMock()
+    appointment_conversation_service = MagicMock()
+
+    llm_service.generate_response.return_value = MagicMock(
+        grounded=True,
+        answered=True,
+        answer="Hello Alex Morgan. How may I assist you today?",
+        reason="General greeting.",
+    )
+
+    appointment_conversation_service.process_message.return_value = {
+        "answer": (
+            "Certainly, Alex Morgan. Could you provide your "
+            "10-digit Indian mobile number?"
+        ),
+        "grounded": True,
+        "answered": True,
+        "reason": "Appointment request initiated.",
+        "expected_input": "phone",
+        "status": "completed",
+        "sources": [],
+    }
+
+    service = ConversationService(
+        retrieval_service=retrieval_service,
+        llm_service=llm_service,
+        appointment_conversation_service=appointment_conversation_service,
+    )
+
+    session_id = "patient-name-handover-test"
+
+    # Caller introduces themselves.
+    service.process_message(
+        session_id=session_id,
+        message="Hello, my name is Alex Morgan.",
+    )
+
+    # Caller subsequently requests an appointment.
+    result = service.process_message(
+        session_id=session_id,
+        message="I would like to book an appointment.",
+    )
+
+    # Verify that the name was passed to the appointment workflow.
+    appointment_call = (
+        appointment_conversation_service.process_message.call_args
+    )
+
+    assert appointment_call.kwargs["session_id"] == session_id
+    assert appointment_call.kwargs["known_patient_name"] == "Alex Morgan"
+
+    assert result["expected_input"] == "phone"
+    assert "Alex Morgan" in result["answer"]
+    assert "mobile number" in result["answer"].lower()
