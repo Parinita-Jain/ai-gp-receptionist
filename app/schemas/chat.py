@@ -34,7 +34,11 @@ class ChatResponse(BaseModel):
     grounded: bool | None
     answered: bool | None
     reason: str
-    status: Literal["completed", "emergency"]
+    status: Literal[
+        "completed",
+        "emergency",
+        "collecting_repeat_prescription",
+    ]
     sources: list[SourceReference] = Field(default_factory=list)
 
     expected_input: Literal[
