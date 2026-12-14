@@ -132,6 +132,7 @@ def start_booking(service):
         ("I am Alex Morgan", "Alex Morgan"),
         ("I'm Alex Morgan", "Alex Morgan"),
         ("This is Alex Morgan", "Alex Morgan"),
+        ("Appointment is for my uncle. His full name is Mr. Arkya", "Mr. Arkya"),
     ],
 )
 def test_patient_name_extraction(message, expected_name):
@@ -659,6 +660,43 @@ def test_existing_patient_lookup_by_patient_id(patient_id):
     assert service.sessions["test-session"]["patient_name"] == "Alex Morgan"
     assert service.sessions["test-session"]["phone_number"] == "9000000000"
     assert service.sessions["test-session"]["step"] == "collect_datetime"
+
+def test_existing_patient_can_switch_to_new_registration():
+    service, appointment_service = create_test_service()
+
+    appointment_service.find_patient_by_id.return_value = {
+        "patient_id": "DRGP000001",
+        "patient_name": "Alex Morgan",
+        "phone_number": "9000000000",
+    }
+
+    service.process_message(
+        "test-session",
+        "I want to book an appointment",
+    )
+    service.process_message("test-session", "existing")
+
+    service.process_message("test-session", "DRGP000001")
+
+    result = service.process_message("test-session", "no")
+
+    assert result is not None
+    assert service.sessions["test-session"]["step"] == (
+        "collect_existing_lookup"
+    )
+
+    result = service.process_message(
+        "test-session",
+        "Register this person as a new patient",
+    )
+
+    assert result is not None
+    assert "new patient" in result["answer"].lower()
+    assert service.sessions["test-session"]["step"] == "collect_name"
+    assert service.sessions["test-session"]["patient_type"] == "new"
+    assert service.sessions["test-session"]["patient_id"] is None
+    assert result["expected_input"] == "name"
+
 def test_existing_patient_lookup_with_shared_family_mobile():
     service, appointment_service = create_test_service()
 

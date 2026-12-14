@@ -1,4 +1,6 @@
+import logging
 import re
+import time
 from threading import Lock
 
 from app.core.safety import (
@@ -13,6 +15,7 @@ from app.services.appointment_conversation_service import (
 )
 
 MAX_HISTORY_MESSAGES = 10
+logger = logging.getLogger(__name__)
 
 
 class ConversationService:
@@ -413,26 +416,46 @@ class ConversationService:
 
 
         # Step 4: Retrieve relevant knowledge.
+        total_start = time.perf_counter()
+
+        retrieval_start = time.perf_counter()
+
         retrieved_chunks = self.retrieval_service.retrieve(
             query=message,
             top_k=3,
         )
 
-        # Step 4: Generate a grounded response.
+        retrieval_time = time.perf_counter() - retrieval_start
+
+        # Step 5: Generate a grounded response.
+        llm_start = time.perf_counter()
+
         result = self.llm_service.generate_response(
             message=message,
             retrieved_chunks=retrieved_chunks,
             conversation_history=history,
         )
 
-        # Step 5: Save the completed conversation turn.
+        llm_time = time.perf_counter() - llm_start
+        total_time = time.perf_counter() - total_start
+
+        logger.info(
+            "RAG pipeline latency | retrieval=%.3fs | "
+            "llm=%.3fs | retrieval_and_llm=%.3fs | chunks=%d",
+            retrieval_time,
+            llm_time,
+            total_time,
+            len(retrieved_chunks),
+        )
+
+        # Step 6: Save the completed conversation turn.
         self._save_turn(
             session_id,
             message,
             result.answer,
         )
 
-        # Step 6: Prepare source information for traceability.
+        # Step 7: Prepare source information for traceability.
         sources = [
             {
                 "id": chunk["id"],

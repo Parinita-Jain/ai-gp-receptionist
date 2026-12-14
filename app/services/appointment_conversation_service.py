@@ -299,10 +299,11 @@ class AppointmentConversationService:
             # Start a new appointment workflow.
             if state is None:
                 booking_patterns = [
-                    r"^\s*(?:please\s+)?(?:book|schedule|make)\s+(?:me\s+)?(?:an?\s+)?appointment\b",
-                    r"\b(?:i want to|i need to|i'd like to|i would like to)\s+(?:book|schedule|make)\s+(?:me\s+)?(?:an?\s+)?appointment\b",
-                    r"^\s*(?:i want|i need|i'd like|i would like)\s+an?\s+appointment\b",
-                    r"\b(?:can|could) you\s+(?:book|schedule|make)\s+(?:me\s+)?(?:an?\s+)?appointment\b",
+                    r"^\s*(?:please\s+)?(?:book|schedule|make)\s+(?:me\s+)?(?:an?\s+)?(?:new\s+)?appointment\b",
+                    r"\b(?:i want to|i need to|i'd like to|i would like to)\s+(?:book|schedule|make)\s+(?:me\s+)?(?:an?\s+)?(?:new\s+)?appointment\b",
+                    r"^\s*(?:i want|i need|i'd like|i would like)\s+(?:an?\s+)?(?:new\s+)?appointment\b",
+                    r"\b(?:can|could) you\s+(?:book|schedule|make)\s+(?:me\s+)?(?:an?\s+)?(?:new\s+)?appointment\b",
+                    r"\b(?:another|one more|a further)\s+appointment\b",
                 ]
 
                 appointment_intent = any(
@@ -342,8 +343,8 @@ class AppointmentConversationService:
                     )
 
                 return self._response(
-                    "Certainly. Are you a new or existing patient "
-                    "at Demo Riverside GP Practice?",
+                    "Certainly. Is the person who needs the appointment "
+                    "a new or existing patient at Demo Riverside GP Practice?",
                     "Appointment request initiated.",
                     "patient_type",
                 )
@@ -382,6 +383,10 @@ class AppointmentConversationService:
                     "new patient",
                     "i am new",
                     "im new",
+                    "i am a new patient",
+                    "im a new patient",
+                    "the patient is new",
+                    "patient is new",
                     "first time",
                     "first time patient",
                     "never visited before",
@@ -395,6 +400,9 @@ class AppointmentConversationService:
                     "registered patient",
                     "i am existing",
                     "im an existing patient",
+                    "the patient is existing",
+                    "patient is existing",
+                    "the patient is already registered",
                 }
 
                 if normalized in new_phrases:
@@ -428,6 +436,25 @@ class AppointmentConversationService:
 
                         # Look up an existing patient by Patient ID or mobile.
             if step == "collect_existing_lookup":
+                register_new = re.search(
+                    r"\b(?:register|create|add)\b.*\bnew patient\b",
+                    lower_message,
+                )
+
+                if register_new:
+                    state["patient_id"] = None
+                    state["patient_name"] = None
+                    state["phone_number"] = None
+                    state["patient_type"] = "new"
+                    state["step"] = "collect_name"
+
+                    return self._response(
+                        "Certainly. I'll register this as a new patient. "
+                        "Please provide the patient's full name.",
+                        "User requested new patient registration.",
+                        "name",
+                    )
+
                 lookup = message.strip()
 
                 patient = None
@@ -571,9 +598,26 @@ class AppointmentConversationService:
                     )
 
                 if confirmation == "no":
+                    register_new = re.search(
+                        r"\b(?:register|create|add)\b.*\bnew patient\b",
+                        lower_message,
+                    )
+
                     state["patient_id"] = None
                     state["patient_name"] = None
                     state["phone_number"] = None
+
+                    if register_new:
+                        state["patient_type"] = "new"
+                        state["step"] = "collect_name"
+
+                        return self._response(
+                            "Certainly. I'll register this as a new patient. "
+                            "Please provide the patient's full name.",
+                            "User requested new patient registration.",
+                            "name",
+                        )
+
                     state["step"] = "collect_existing_lookup"
 
                     return self._response(
@@ -632,9 +676,16 @@ class AppointmentConversationService:
             # Collect patient name.
             if step == "collect_name":
                 patient_name = re.sub(
-                    r"^(?:my name is|i am|i'm|this is|name is)\s+",
+                    r"^.*?\bfull\s+name\s+is\s+",
                     "",
                     message,
+                    flags=re.IGNORECASE,
+                ).strip()
+
+                patient_name = re.sub(
+                    r"^(?:my name is|i am|i'm|this is|name is)\s+",
+                    "",
+                    patient_name,
                     flags=re.IGNORECASE,
                 ).strip()
 
