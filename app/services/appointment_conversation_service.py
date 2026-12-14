@@ -433,7 +433,7 @@ class AppointmentConversationService:
                 patient = None
                 matches = []
 
-                if re.fullmatch(r"DRGP-\d{6}", lookup, re.IGNORECASE):
+                if re.fullmatch(r"DRGP\d{6}", lookup, re.IGNORECASE):
                     patient = self.appointment_service.find_patient_by_id(
                         lookup
                     )
@@ -478,7 +478,7 @@ class AppointmentConversationService:
                     patient = matches[0]
 
                     state["patient_id"] = int(
-                        patient["patient_id"].split("-")[1]
+                        patient["patient_id"][4:]
                     )
                     state["patient_name"] = patient["patient_name"]
                     state["phone_number"] = patient["phone_number"]
@@ -542,7 +542,7 @@ class AppointmentConversationService:
                     )
 
                 state["patient_id"] = int(
-                    selected["patient_id"].split("-")[1]
+                    selected["patient_id"][4:]
                 )
                 state["patient_name"] = selected["patient_name"]
                 state["phone_number"] = selected["phone_number"]
@@ -704,7 +704,7 @@ class AppointmentConversationService:
                         patient = exact_matches[0]
 
                         state["patient_id"] = int(
-                            patient["patient_id"].split("-")[1]
+                            patient["patient_id"][4:]
                         )
                         state["patient_name"] = patient["patient_name"]
                         state["step"] = "confirm_existing_patient"
@@ -951,6 +951,15 @@ class AppointmentConversationService:
                         "date_time",
                     )
 
+                if appointment_time is None:
+                    state["step"] = "collect_datetime"
+                    return self._response(
+                        "I couldn't confirm the appointment date and time. "
+                        "Could you please repeat your preference?",
+                        "Appointment date/time is missing.",
+                        "date_time",
+                    )
+
                 # The date and time are valid. Ask the caller to confirm.
                 state["appointment_date"] = appointment_date
                 state["appointment_clock"] = appointment_clock
@@ -981,6 +990,15 @@ class AppointmentConversationService:
                 state["step"] = "confirm_submission"
 
                 appointment_time = state["appointment_time"]
+
+                if appointment_time is None:
+                    state["step"] = "collect_datetime"
+                    return self._response(
+                        "I need to confirm your appointment date and time first. "
+                        "Could you please provide it again?",
+                        "Appointment date/time is missing.",
+                        "date_time",
+                    )
 
                 summary = (
                     f"Please confirm your appointment request:\n"

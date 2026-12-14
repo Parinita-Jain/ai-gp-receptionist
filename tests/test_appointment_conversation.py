@@ -88,6 +88,8 @@ def test_booking_skips_name_collection_when_name_is_known():
 
     assert service.sessions["known-name-session"]["patient_name"] == "Alex Morgan"
     assert service.sessions["known-name-session"]["step"] == "collect_phone"
+
+    assert result is not None
     assert result["expected_input"] == "phone"
     assert "Alex Morgan" in result["answer"]
     assert "mobile number" in result["answer"].lower()
@@ -103,6 +105,8 @@ def test_booking_asks_for_name_when_name_is_not_known():
 
     assert service.sessions["unknown-name-session"]["patient_name"] is None
     assert service.sessions["unknown-name-session"]["step"] == "collect_patient_type"
+
+    assert result is not None
     assert result["expected_input"] == "patient_type"
     assert "new or existing" in result["answer"].lower()
 
@@ -138,6 +142,8 @@ def test_patient_name_extraction(message, expected_name):
     result = service.process_message("test-session", message)
 
     assert service.sessions["test-session"]["patient_name"] == expected_name
+
+    assert result is not None
     assert expected_name in result["answer"]
     assert result["expected_input"] == "phone"
 
@@ -240,6 +246,7 @@ def test_workflow_rejects_outside_practice_hours(
 
     result = service.process_message("test-session", message)
 
+    assert result is not None
     assert result["expected_input"] == "date_time"
     assert service.sessions["test-session"]["step"] == "collect_datetime"
     assert appointment_service.create_request.assert_not_called() is None
@@ -277,12 +284,14 @@ def test_complete_appointment_booking_workflow():
         "Tomorrow at 10:30 AM",
     )
 
+    assert result is not None
     assert service.sessions["test-session"]["step"] == "confirm_datetime"
     assert "Is that correct?" in result["answer"]
 
     # Caller confirms the date and time.
     result = service.process_message("test-session", "yes")
 
+    assert result is not None
     assert service.sessions["test-session"]["step"] == "collect_reason"
     assert result["expected_input"] == "reason"
 
@@ -292,6 +301,7 @@ def test_complete_appointment_booking_workflow():
         "I have been experiencing a persistent cough.",
     )
 
+    assert result is not None
     assert service.sessions["test-session"]["step"] == "confirm_submission"
     assert result["expected_input"] == "confirmation"
 
@@ -299,6 +309,7 @@ def test_complete_appointment_booking_workflow():
     result = service.process_message("test-session", "yes please")
 
     appointment_service.create_request.assert_called_once()
+    assert result is not None
     assert "pending confirmation" in result["answer"].lower()
 
 def test_datetime_clarification_preserves_previous_date():
@@ -342,6 +353,7 @@ def test_datetime_clarification_preserves_previous_date():
         "Tomorrow at 10",
     )
 
+    assert result is not None
     assert "10 AM or 10 PM" in result["answer"]
     assert service.sessions["test-session"]["appointment_date"] == date_string
     assert service.sessions["test-session"]["step"] == "collect_datetime"
@@ -409,6 +421,7 @@ def test_datetime_correction_preserves_previous_date():
     assert service.sessions["test-session"]["step"] == "confirm_datetime"
     assert service.sessions["test-session"]["appointment_date"] == date_string
     assert service.sessions["test-session"]["appointment_clock"] == "15:00"
+    assert result is not None
     assert "03:00 PM" in result["answer"]
 
     # Verify that the previous date and time were supplied to the parser.
@@ -468,7 +481,7 @@ def test_multiple_datetime_clarifications_preserve_context():
         "test-session",
         "Tomorrow afternoon",
     )
-
+    assert result is not None
     assert "What time" in result["answer"]
     assert service.sessions["test-session"]["step"] == "collect_datetime"
 
@@ -477,7 +490,7 @@ def test_multiple_datetime_clarifications_preserve_context():
         "test-session",
         "Around 3",
     )
-
+    assert result is not None
     assert "Do you mean 3 PM?" in result["answer"]
     assert service.sessions["test-session"]["appointment_clock"] == "15:00"
     assert (
@@ -491,6 +504,7 @@ def test_multiple_datetime_clarifications_preserve_context():
         "Yes",
     )
 
+    assert result is not None
     assert service.sessions["test-session"]["step"] == "confirm_datetime"
     assert service.sessions["test-session"]["appointment_date"] == date_string
     assert service.sessions["test-session"]["appointment_clock"] == "15:00"
@@ -558,6 +572,7 @@ def test_natural_affirmative_datetime_confirmations(message):
     result = service.process_message("test-session", message)
 
     assert service.sessions["test-session"]["step"] == "collect_reason"
+    assert result is not None
     assert result["expected_input"] == "reason"
 
 
@@ -599,14 +614,24 @@ def test_natural_negative_datetime_confirmations(message):
 
     result = service.process_message("test-session", message)
 
+    assert result is not None
     assert service.sessions["test-session"]["step"] == "collect_datetime"
     assert result["expected_input"] == "date_time"
 
-def test_existing_patient_lookup_by_patient_id():
+
+@pytest.mark.parametrize(
+    "patient_id",
+    [
+        "DRGP000001",
+        "drgp000001",
+        "DrGp000001",
+    ],
+)
+def test_existing_patient_lookup_by_patient_id(patient_id):
     service, appointment_service = create_test_service()
 
     appointment_service.find_patient_by_id.return_value = {
-        "patient_id": "DRGP-000001",
+        "patient_id": "DRGP000001",
         "patient_name": "Alex Morgan",
         "phone_number": "9000000000",
     }
@@ -619,9 +644,10 @@ def test_existing_patient_lookup_by_patient_id():
 
     result = service.process_message(
         "test-session",
-        "DRGP-000001",
+        patient_id,  # Changed from "DRGP000001"
     )
 
+    assert result is not None
     assert "Alex Morgan" in result["answer"]
     assert service.sessions["test-session"]["step"] == (
         "confirm_existing_patient"
@@ -633,19 +659,17 @@ def test_existing_patient_lookup_by_patient_id():
     assert service.sessions["test-session"]["patient_name"] == "Alex Morgan"
     assert service.sessions["test-session"]["phone_number"] == "9000000000"
     assert service.sessions["test-session"]["step"] == "collect_datetime"
-
-
 def test_existing_patient_lookup_with_shared_family_mobile():
     service, appointment_service = create_test_service()
 
     appointment_service.find_patients_by_phone.return_value = [
         {
-            "patient_id": "DRGP-000001",
+            "patient_id": "DRGP000001",
             "patient_name": "Alex Morgan",
             "phone_number": "9000000000",
         },
         {
-            "patient_id": "DRGP-000002",
+            "patient_id": "DRGP000002",
             "patient_name": "Jamie Morgan",
             "phone_number": "9000000000",
         },
@@ -662,6 +686,7 @@ def test_existing_patient_lookup_with_shared_family_mobile():
         "9000000000",
     )
 
+    assert result is not None
     assert "Alex Morgan" in result["answer"]
     assert "Jamie Morgan" in result["answer"]
     assert service.sessions["test-session"]["step"] == (
@@ -670,6 +695,7 @@ def test_existing_patient_lookup_with_shared_family_mobile():
 
     result = service.process_message("test-session", "Jamie Morgan")
 
+    assert result is not None
     assert "Jamie Morgan" in result["answer"]
     assert service.sessions["test-session"]["step"] == (
         "confirm_existing_patient"
