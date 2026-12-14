@@ -460,7 +460,7 @@ class AppointmentConversationService:
                 patient = None
                 matches = []
 
-                if re.fullmatch(r"DRGP\d{6}", lookup, re.IGNORECASE):
+                if re.fullmatch(r"DRGP\d{3,}", lookup, re.IGNORECASE):
                     patient = self.appointment_service.find_patient_by_id(
                         lookup
                     )

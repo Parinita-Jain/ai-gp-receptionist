@@ -19,7 +19,7 @@ class AppointmentService:
         """Return a safe, simple representation of a patient."""
 
         return {
-            "patient_id": f"DRGP{patient.id:06d}",
+            "patient_id": f"DRGP{patient.id:03d}",
             "patient_name": patient.full_name,
             "phone_number": patient.phone_number,
         }
@@ -27,7 +27,7 @@ class AppointmentService:
     def find_patient_by_id(self, patient_id: str) -> dict | None:
         """Find an individual patient using their generated Patient ID."""
 
-        match = re.fullmatch(r"DRGP(\d{6})", patient_id.strip(), re.I)
+        match = re.fullmatch(r"DRGP(\d{3,})", patient_id.strip(), re.I)
 
         if not match:
             return None
@@ -103,10 +103,7 @@ class AppointmentService:
             appointment_id = appointment.id
             database_patient_id = patient.id
             patient_name = patient.full_name
-            formatted_patient_id = (
-                f"DRGP{database_patient_id:06d}"
-            )
-
+            formatted_patient_id = f"DRGP{database_patient_id:03d}"
         return AppointmentResponse(
             appointment_id=appointment_id,
             patient_id=formatted_patient_id,

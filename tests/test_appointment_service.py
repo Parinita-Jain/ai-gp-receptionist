@@ -77,7 +77,7 @@ def test_create_appointment_request(appointment_request):
     assert saved_appointment.status == "pending"
 
     assert result.appointment_id == 42
-    assert result.patient_id == "DRGP000001"
+    assert result.patient_id == "DRGP001"
     assert result.status == "pending"
 
 
@@ -99,7 +99,7 @@ def test_appointment_request_returns_pending_message(
         result = service.create_request(appointment_request)
 
     assert "pending confirmation" in result.message.lower()
-    assert "DRGP000001" in result.message
+    assert "DRGP001" in result.message
 
 
 def test_database_failure_is_propagated(appointment_request):
@@ -138,17 +138,17 @@ def test_find_patient_by_id():
         mock_db = mock_session.return_value.__enter__.return_value
         mock_db.get.return_value = patient
 
-        result = service.find_patient_by_id("DRGP000001")
+        result = service.find_patient_by_id("DRGP001")
     assert result is not None
-    assert result["patient_id"] == "DRGP000001"
+    assert result["patient_id"] == "DRGP001"
     assert result["patient_name"] == "Rajesh Sharma"
     assert result["phone_number"] == "9876543210"
 
 @pytest.mark.parametrize(
     "patient_id",
     [
-        "drgp000001",
-        "DrGp000001",
+        "drgp001",
+        "DrGp001",
     ],
 )
 def test_find_patient_by_id_case_insensitive(patient_id):
@@ -169,7 +169,7 @@ def test_find_patient_by_id_case_insensitive(patient_id):
         result = service.find_patient_by_id(patient_id)
         
     assert result is not None
-    assert result["patient_id"] == "DRGP000001"
+    assert result["patient_id"] == "DRGP001"
     assert result["patient_name"] == "Rajesh Sharma"
 
 
@@ -209,7 +209,7 @@ def test_find_patients_by_phone():
         "Ananya Sharma",
     ]
     assert [p["patient_id"] for p in result] == [
-        "DRGP000001",
-        "DRGP000002",
-        "DRGP000003",
+        "DRGP001",
+        "DRGP002",
+        "DRGP003",
     ]
