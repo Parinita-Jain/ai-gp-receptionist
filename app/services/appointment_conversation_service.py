@@ -421,8 +421,8 @@ class AppointmentConversationService:
                     state["step"] = "collect_existing_lookup"
 
                     return self._response(
-                        "Please provide the patient's Patient ID, "
-                        "or their registered 10-digit mobile number.",
+                        "Please provide the patient's registered "
+                        "10-digit mobile number.",
                         "Caller identified as an existing patient.",
                         "patient_id_or_mobile",
                     )
@@ -467,8 +467,8 @@ class AppointmentConversationService:
 
                     if patient is None:
                         return self._response(
-                            "I couldn't find that Patient ID. "
-                            "Please check it and try again.",
+                            "I couldn't find a matching patient record. "
+                            "Please provide the registered 10-digit mobile number.",
                             "Patient ID not found.",
                             "patient_id_or_mobile",
                         )
@@ -480,8 +480,7 @@ class AppointmentConversationService:
 
                     if not phone:
                         return self._response(
-                            "Please provide a valid Patient ID "
-                            "or 10-digit Indian mobile number.",
+                            "Please provide a valid 10-digit Indian mobile number.",
                             "Invalid patient lookup input.",
                             "patient_id_or_mobile",
                         )
@@ -496,7 +495,7 @@ class AppointmentConversationService:
                         return self._response(
                             "I couldn't find a patient registered "
                             "with that mobile number. Please check "
-                            "the number or provide a Patient ID.",
+                            "the number and try again.",
                             "No patient found for mobile number.",
                             "patient_id_or_mobile",
                         )
@@ -523,15 +522,13 @@ class AppointmentConversationService:
                 state["step"] = "collect_existing_patient_selection"
 
                 patient_options = "; ".join(
-                    f"{p['patient_name']} "
-                    f"(Patient ID: {p['patient_id']})"
-                    for p in matches
+                    p["patient_name"] for p in matches
                 )
 
                 return self._response(
                     "I found multiple patients registered with "
                     f"that mobile number: {patient_options}. "
-                    "Please tell me the patient's name or Patient ID "
+                    "Please tell me the patient's full name "
                     "for whom the appointment is required.",
                     "Multiple family members found for mobile number.",
                     "patient_selection",
@@ -562,8 +559,7 @@ class AppointmentConversationService:
                 if selected is None:
                     return self._response(
                         "I couldn't identify the patient from that "
-                        "response. Please provide the exact patient "
-                        "name or Patient ID.",
+                        "response. Please provide the patient's exact full name.",
                         "Patient selection was ambiguous or invalid.",
                         "patient_selection",
                     )
@@ -622,7 +618,7 @@ class AppointmentConversationService:
 
                     return self._response(
                         "No problem. Please provide the correct "
-                        "Patient ID or registered mobile number.",
+                        "registered 10-digit mobile number.",
                         "Existing patient selection rejected.",
                         "patient_id_or_mobile",
                     )
@@ -774,15 +770,13 @@ class AppointmentConversationService:
                         state["step"] = "collect_existing_patient_selection"
 
                         patient_options = "; ".join(
-                            f"{p['patient_name']} "
-                            f"(Patient ID: {p['patient_id']})"
-                            for p in exact_matches
+                            p["patient_name"] for p in exact_matches
                         )
 
                         return self._response(
                             "I found multiple matching patient records: "
                             f"{patient_options}. Please provide the "
-                            "Patient ID for the correct person.",
+                            "patient's exact full name.",
                             "Multiple matching patient records found.",
                             "patient_selection",
                         )
