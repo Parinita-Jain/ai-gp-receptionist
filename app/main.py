@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import FastAPI
 
 from app.api.chat import router as chat_router
@@ -15,6 +17,9 @@ from pathlib import Path
 
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+
+# Enable INFO-level logging for application modules.
+logging.getLogger("app").setLevel(logging.INFO)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
