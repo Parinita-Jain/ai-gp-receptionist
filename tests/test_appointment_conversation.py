@@ -149,27 +149,52 @@ def test_patient_name_extraction(message, expected_name):
     assert result["expected_input"] == "phone"
 
 
+
 @pytest.mark.parametrize(
-    "message",
+    "format_style",
     [
-        "15 December 2026 at 10:30 AM",
-        "15 December 2026 10:30 AM",
-        "15 Dec 2026 at 10:30 AM",
-        "15 December 2026 at 10:30 a.m.",
-        "I would like 15 December 2026 10:30 AM",
-        "15/12/2026 10:30",
-        "2026-12-15 10:30",
+        "long_at",
+        "long",
+        "short_at",
+        "long_dotted_am",
+        "sentence",
+        "numeric",
+        "iso",
     ],
 )
-def test_datetime_parser_accepts_supported_formats(message):
+def test_datetime_parser_accepts_supported_formats(format_style):
     service, _ = create_test_service()
 
-    result = service._parse_datetime(message)
+    # Use tomorrow so the appointment is always in the future.
+    future_date = (
+        datetime.now(ZoneInfo("Asia/Kolkata")).date()
+        + timedelta(days=1)
+    )
+
+    appointment = datetime.combine(
+        future_date,
+        datetime.strptime("10:30", "%H:%M").time(),
+    )
+
+    date_long = appointment.strftime("%d %B %Y")
+    date_short = appointment.strftime("%d %b %Y")
+    time_12h = appointment.strftime("%I:%M %p")
+    time_24h = appointment.strftime("%H:%M")
+
+    messages = {
+        "long_at": f"{date_long} at {time_12h}",
+        "long": f"{date_long} {time_12h}",
+        "short_at": f"{date_short} at {time_12h}",
+        "long_dotted_am": f"{date_long} at {time_12h.replace('AM', 'a.m.')}",
+        "sentence": f"I would like {date_long} {time_12h}",
+        "numeric": f"{appointment.strftime('%d/%m/%Y')} {time_24h}",
+        "iso": appointment.strftime("%Y-%m-%d %H:%M"),
+    }
+
+    result = service._parse_datetime(messages[format_style])
 
     assert result is not None
-    assert result.year == 2026
-    assert result.month == 12
-    assert result.day == 15
+    assert result.date() == future_date
     assert result.hour == 10
     assert result.minute == 30
 
