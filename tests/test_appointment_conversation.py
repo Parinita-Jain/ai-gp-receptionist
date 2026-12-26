@@ -338,6 +338,132 @@ def test_complete_appointment_booking_workflow():
     assert result is not None
     assert "pending confirmation" in result["answer"].lower()
 
+
+def test_new_family_member_sharing_existing_mobile_can_book_appointment():
+    service, appointment_service = create_test_service()
+
+    appointment_service.find_patients_by_phone.return_value = [
+        {
+            "patient_id": "DRGP000001",
+            "patient_name": "Alex Morgan",
+            "phone_number": "9000000000",
+        }
+    ]
+
+    appointment_date = datetime.now(
+        ZoneInfo("Asia/Kolkata")
+    ).date() + timedelta(days=1)
+
+    while appointment_date.weekday() >= 5:
+        appointment_date += timedelta(days=1)
+
+    date_string = appointment_date.strftime("%Y-%m-%d")
+
+    service.datetime_parser.parse.return_value = DateTimeParseResult(
+        status="parsed",
+        appointment_date=date_string,
+        appointment_time="10:30",
+        clarification_question=None,
+    )
+
+    # Start booking and identify the new patient.
+    start_booking(service)
+    service.process_message("test-session", "Ananya Morgan")
+    service.process_message("test-session", "9000000000")
+
+    # Confirm the shared mobile number.
+    result = service.process_message("test-session", "yes")
+
+    assert "Alex Morgan" in result["answer"]
+    assert "family member" in result["answer"].lower()
+    assert service.sessions["test-session"]["step"] == (
+        "confirm_family_member"
+    )
+
+    # Confirm that Ananya is a family member.
+    result = service.process_message("test-session", "yes")
+
+    assert result is not None
+    assert service.sessions["test-session"]["patient_id"] is None
+    assert service.sessions["test-session"]["patient_name"] == (
+        "Ananya Morgan"
+    )
+    assert service.sessions["test-session"]["phone_number"] == (
+        "9000000000"
+    )
+    assert service.sessions["test-session"]["step"] == "collect_datetime"
+
+    # Provide appointment date and time.
+    result = service.process_message(
+        "test-session",
+        "Tomorrow at 10:30 AM",
+    )
+
+    assert result is not None
+    assert service.sessions["test-session"]["step"] == "confirm_datetime"
+
+    # Confirm date and time.
+    service.process_message("test-session", "yes")
+
+    # Provide appointment reason.
+    result = service.process_message(
+        "test-session",
+        "Routine consultation",
+    )
+
+    assert result is not None
+    assert service.sessions["test-session"]["step"] == "confirm_submission"
+
+    # Confirm appointment submission.
+    result = service.process_message("test-session", "yes")
+
+    appointment_service.create_request.assert_called_once()
+
+    call_args = appointment_service.create_request.call_args
+
+    assert call_args.kwargs["patient_id"] is None
+    assert call_args.args[0].patient_name == "Ananya Morgan"
+    assert call_args.args[0].phone_number == "9000000000"
+
+    assert result is not None
+    assert "pending confirmation" in result["answer"].lower()
+
+def test_rejected_family_member_requests_correct_patient_name():
+    service, appointment_service = create_test_service()
+
+    appointment_service.find_patients_by_phone.return_value = [
+        {
+            "patient_id": "DRGP000001",
+            "patient_name": "Alex Morgan",
+            "phone_number": "9000000000",
+        }
+    ]
+
+    start_booking(service)
+    service.process_message("test-session", "Ananya Morgan")
+    service.process_message("test-session", "9000000000")
+
+    # Confirm the mobile number and trigger family-member question.
+    service.process_message("test-session", "yes")
+
+    assert service.sessions["test-session"]["step"] == (
+        "confirm_family_member"
+    )
+
+    # Reject the family-member relationship.
+    result = service.process_message("test-session", "no")
+
+    assert result is not None
+    assert service.sessions["test-session"]["step"] == "collect_name"
+    assert service.sessions["test-session"]["patient_name"] is None
+    assert service.sessions["test-session"]["phone_number"] is None
+    assert service.sessions["test-session"]["patient_id"] is None
+    assert result["expected_input"] == "name"
+
+    # No appointment or patient creation should be triggered.
+    appointment_service.create_request.assert_not_called()
+
+
 def test_datetime_clarification_preserves_previous_date():
     service, _ = create_test_service()
 

@@ -52,7 +52,6 @@ class Patient(Base):
 
     phone_number: Mapped[str] = mapped_column(
         String(30),
-        unique=True,
         index=True,
         nullable=False,
     )
