@@ -71,56 +71,6 @@
             </form>
         </section>
 
-        <section class="appointment-panel">
-            <h3>Request an appointment</h3>
-            <p>
-                Submit your details to request an appointment.
-                The practice must confirm the request.
-            </p>
-
-            <form id="appointment-form">
-                <label for="patient-name">Patient name</label>
-                <input
-                    id="patient-name"
-                    type="text"
-                    minlength="2"
-                    maxlength="150"
-                    required
-                >
-
-                <label for="phone-number">Phone number</label>
-                <input
-                    id="phone-number"
-                    type="tel"
-                    minlength="7"
-                    maxlength="30"
-                    required
-                >
-
-                <label for="appointment-time">Preferred appointment date and time</label>
-                <input
-                    id="appointment-time"
-                    type="datetime-local"
-                    required
-                >
-
-                <label for="appointment-reason">Reason for appointment</label>
-                <textarea
-                    id="appointment-reason"
-                    minlength="3"
-                    maxlength="1000"
-                    rows="3"
-                    required
-                ></textarea>
-
-                <button id="appointment-button" type="submit">
-                    Submit appointment request
-                </button>
-            </form>
-
-            <div id="appointment-result" role="status"></div>
-        </section>
-
         <footer>
             <p>
                 Demonstration only. Not a real medical service.

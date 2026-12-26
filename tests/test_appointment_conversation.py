@@ -203,7 +203,7 @@ def test_datetime_parser_accepts_pm_format():
     service, _ = create_test_service()
 
     result = service._parse_datetime(
-        "I would like 15 December 2026 11:00 p.m."
+        "I would like 15 December 2027 11:00 p.m."
     )
 
     assert result is not None
