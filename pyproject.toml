@@ -26,3 +26,6 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = [
+    "integration: tests requiring a dedicated PostgreSQL test database",
+]

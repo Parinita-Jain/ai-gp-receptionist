@@ -428,6 +428,112 @@ def test_new_family_member_sharing_existing_mobile_can_book_appointment():
     assert result is not None
     assert "pending confirmation" in result["answer"].lower()
 
+@pytest.mark.parametrize(
+    "patient_name",
+    [
+        "ANANYA MORGAN",
+        "Ananya   Morgan",
+        "  Ananya Morgan  ",
+    ],
+)
+def test_existing_patient_name_matching_uses_normalization(patient_name):
+    service, appointment_service = create_test_service()
+
+    appointment_service.find_patients_by_phone.return_value = [
+        {
+            "patient_id": "DRGP000002",
+            "patient_name": "Ananya Morgan",
+            "phone_number": "9000000000",
+        }
+    ]
+
+    start_booking(service)
+
+    service.process_message("test-session", patient_name)
+
+    result = service.process_message("test-session", "9000000000")
+
+    assert result is not None
+    assert service.sessions["test-session"]["step"] == "confirm_phone"
+
+    # Confirm that the mobile number is correct.
+    result = service.process_message("test-session", "yes")
+
+    assert result is not None
+    assert service.sessions["test-session"]["step"] == (
+        "confirm_existing_patient"
+    )
+    assert service.sessions["test-session"]["patient_id"] == 2
+    assert "Ananya Morgan" in result["answer"]
+
+    # It should not ask whether this is a new family member.
+    assert "family member" not in result["answer"].lower()
+
+
+def test_family_member_is_not_registered_when_submission_is_declined():
+    service, appointment_service = create_test_service()
+
+    appointment_service.find_patients_by_phone.return_value = [
+        {
+            "patient_id": "DRGP000001",
+            "patient_name": "Alex Morgan",
+            "phone_number": "9000000000",
+        }
+    ]
+
+    appointment_date = datetime.now(
+        ZoneInfo("Asia/Kolkata")
+    ).date() + timedelta(days=1)
+
+    while appointment_date.weekday() >= 5:
+        appointment_date += timedelta(days=1)
+
+    date_string = appointment_date.strftime("%Y-%m-%d")
+
+    service.datetime_parser.parse.return_value = DateTimeParseResult(
+        status="parsed",
+        appointment_date=date_string,
+        appointment_time="10:30",
+        clarification_question=None,
+    )
+
+    # Start booking for a new family member.
+    start_booking(service)
+    service.process_message("test-session", "Ananya Morgan")
+    service.process_message("test-session", "9000000000")
+    service.process_message("test-session", "yes")
+
+    # Confirm family relationship.
+    service.process_message("test-session", "yes")
+
+    assert service.sessions["test-session"]["step"] == "collect_datetime"
+
+    # Provide and confirm appointment date/time.
+    service.process_message("test-session", "Tomorrow at 10:30 AM")
+    service.process_message("test-session", "yes")
+
+    # Provide appointment reason.
+    result = service.process_message(
+        "test-session",
+        "Routine consultation",
+    )
+
+    assert result is not None
+    assert service.sessions["test-session"]["step"] == "confirm_submission"
+
+    # Decline final submission.
+    result = service.process_message("test-session", "no")
+
+    assert result is not None
+    assert "not been submitted" in result["answer"].lower()
+
+    # No patient or appointment creation should occur.
+    appointment_service.create_request.assert_not_called()
+
+    # Conversation session should be removed.
+    assert "test-session" not in service.sessions
+
+
 def test_rejected_family_member_requests_correct_patient_name():
     service, appointment_service = create_test_service()
 
