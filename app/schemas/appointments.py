@@ -1,8 +1,12 @@
 
-import re
 from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
+
+from app.services.patient_identity import (
+    clean_patient_name,
+    normalize_indian_phone,
+)
 
 
 class AppointmentRequest(BaseModel):
@@ -25,23 +29,17 @@ class AppointmentRequest(BaseModel):
         max_length=1000,
     )
 
+    @field_validator("patient_name", mode="before")
+    @classmethod
+    def validate_patient_name(cls, value):
+        """Clean and validate the patient's name."""
+        return clean_patient_name(value)
+
     @field_validator("phone_number", mode="before")
     @classmethod
     def validate_indian_mobile_number(cls, value):
         """Validate and normalise an Indian mobile number."""
-
-        if not isinstance(value, str):
-            raise ValueError("Phone number must be provided as text.")
-
-        value = re.sub(r"[\s-]", "", value)
-
-        if not re.fullmatch(r"[6-9]\d{9}", value):
-            raise ValueError(
-                "Enter a valid 10-digit Indian mobile number."
-            )
-
-        return value
-
+        return normalize_indian_phone(value)
 
 
 class AppointmentResponse(BaseModel):
@@ -53,4 +51,3 @@ class AppointmentResponse(BaseModel):
     appointment_time: datetime
     status: str
     message: str
-

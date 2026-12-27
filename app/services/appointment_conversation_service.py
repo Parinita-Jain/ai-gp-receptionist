@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 from app.schemas.appointments import AppointmentRequest
 from app.services.appointment_service import AppointmentService
 from app.services.datetime_parser import DateTimeParserService
+from app.services.patient_identity import normalize_patient_name
 
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -550,7 +551,8 @@ class AppointmentConversationService:
                 if selected is None:
                     name_matches = [
                         p for p in matches
-                        if p["patient_name"].casefold() == selection
+                        if normalize_patient_name(p["patient_name"])
+                        == normalize_patient_name(message)
                     ]
 
                     if len(name_matches) == 1:
@@ -742,8 +744,8 @@ class AppointmentConversationService:
 
                     exact_matches = [
                         patient for patient in matches
-                        if patient["patient_name"].strip().casefold()
-                        == state["patient_name"].strip().casefold()
+                        if normalize_patient_name(patient["patient_name"])
+                        == normalize_patient_name(state["patient_name"])
                     ]
 
                     # Exactly one matching patient: reuse the record.

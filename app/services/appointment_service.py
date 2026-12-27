@@ -2,12 +2,16 @@
 import re
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.database.connection import SessionLocal
 from app.database.models import Appointment, Patient
 from app.schemas.appointments import (
     AppointmentRequest,
     AppointmentResponse,
+)
+from app.services.patient_identity import (
+    normalize_patient_name,
 )
 
 
@@ -64,16 +68,20 @@ class AppointmentService:
     ) -> AppointmentResponse:
         """Save an appointment against the correct patient record."""
 
+        normalized_name = normalize_patient_name(request.patient_name)
+
         with SessionLocal.begin() as db:
+
             if patient_id is not None:
+                # Existing patient: verify identity before creating appointment.
                 patient = db.get(Patient, patient_id)
 
                 if patient is None:
                     raise ValueError("Patient record not found.")
 
                 if (
-                    patient.full_name.strip().casefold()
-                    != request.patient_name.strip().casefold()
+                    normalize_patient_name(patient.full_name)
+                    != normalized_name
                     or patient.phone_number != request.phone_number
                 ):
                     raise ValueError(
@@ -81,13 +89,43 @@ class AppointmentService:
                     )
 
             else:
-                patient = Patient(
-                    full_name=request.patient_name.strip(),
-                    phone_number=request.phone_number,
+                # First, look for an existing patient with the same identity.
+                patient = db.scalar(
+                    select(Patient).where(
+                        Patient.normalized_name == normalized_name,
+                        Patient.phone_number == request.phone_number,
+                    )
                 )
-                db.add(patient)
-                db.flush()
 
+                if patient is None:
+                    # Attempt insertion inside a savepoint.
+                    # The database unique constraint protects against
+                    # simultaneous duplicate registrations.
+                    try:
+                        with db.begin_nested():
+                            patient = Patient(
+                                full_name=request.patient_name,
+                                normalized_name=normalized_name,
+                                phone_number=request.phone_number,
+                            )
+
+                            db.add(patient)
+                            db.flush()
+
+                    except IntegrityError:
+                        # Another request may have registered the same
+                        # patient before this transaction completed.
+                        patient = db.scalar(
+                            select(Patient).where(
+                                Patient.normalized_name == normalized_name,
+                                Patient.phone_number == request.phone_number,
+                            )
+                        )
+
+                        if patient is None:
+                            raise
+
+            # Create the appointment against the resolved patient.
             appointment = Appointment(
                 patient_id=patient.id,
                 patient_name=patient.full_name,
@@ -103,7 +141,9 @@ class AppointmentService:
             appointment_id = appointment.id
             database_patient_id = patient.id
             patient_name = patient.full_name
+
             formatted_patient_id = f"DRGP{database_patient_id:03d}"
+
         return AppointmentResponse(
             appointment_id=appointment_id,
             patient_id=formatted_patient_id,

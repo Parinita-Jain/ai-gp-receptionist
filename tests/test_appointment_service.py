@@ -69,6 +69,7 @@ def test_create_appointment_request(appointment_request):
 
     assert saved_patient.full_name == "Alex Morgan"
     assert saved_patient.phone_number == "9876543210"
+    assert saved_patient.normalized_name == "alex morgan"
 
     assert saved_appointment.patient_id == 1
     assert saved_appointment.patient_name == "Alex Morgan"
@@ -213,3 +214,143 @@ def test_find_patients_by_phone():
         "DRGP002",
         "DRGP003",
     ]
+
+
+def test_same_patient_is_reused(appointment_request):
+    """Same name and mobile should reuse the existing patient."""
+
+    service = AppointmentService()
+
+    existing_patient = Patient(
+        id=7,
+        full_name="Alex Morgan",
+        normalized_name="alex morgan",
+        phone_number="9876543210",
+    )
+
+    mock_db = MagicMock()
+    mock_db.scalar.return_value = existing_patient
+
+    mock_db.flush.side_effect = lambda: setattr(
+        mock_db.add.call_args.args[0],
+        "id",
+        42,
+    )
+
+    mock_transaction = MagicMock()
+    mock_transaction.__enter__.return_value = mock_db
+
+    with patch(
+        "app.services.appointment_service.SessionLocal.begin",
+        return_value=mock_transaction,
+    ):
+        result = service.create_request(appointment_request)
+
+    added_objects = [
+        call.args[0] for call in mock_db.add.call_args_list
+    ]
+
+    # Only an appointment should be inserted.
+    assert len(added_objects) == 1
+    assert isinstance(added_objects[0], Appointment)
+
+    assert added_objects[0].patient_id == 7
+    assert result.patient_id == "DRGP007"
+
+
+@pytest.mark.parametrize(
+    "input_name",
+    [
+        "alex morgan",
+        "ALEX MORGAN",
+        " Alex   Morgan ",
+    ],
+)
+def test_case_and_whitespace_variations_reuse_patient(input_name):
+    """Equivalent patient names should resolve to one identity."""
+
+    service = AppointmentService()
+
+    request = AppointmentRequest(
+        patient_name=input_name,
+        phone_number="9876543210",
+        appointment_time=datetime(
+            2027, 1, 15, 10, 30,
+            tzinfo=timezone.utc,
+        ),
+        reason="Routine consultation",
+    )
+
+    existing_patient = Patient(
+        id=7,
+        full_name="Alex Morgan",
+        normalized_name="alex morgan",
+        phone_number="9876543210",
+    )
+
+    mock_db = MagicMock()
+    mock_db.scalar.return_value = existing_patient
+
+    mock_db.flush.side_effect = lambda: setattr(
+        mock_db.add.call_args.args[0],
+        "id",
+        42,
+    )
+
+    mock_transaction = MagicMock()
+    mock_transaction.__enter__.return_value = mock_db
+
+    with patch(
+        "app.services.appointment_service.SessionLocal.begin",
+        return_value=mock_transaction,
+    ):
+        result = service.create_request(request)
+
+    added_objects = [
+        call.args[0] for call in mock_db.add.call_args_list
+    ]
+
+    assert len(added_objects) == 1
+    assert isinstance(added_objects[0], Appointment)
+    assert result.patient_id == "DRGP007"
+
+
+def test_different_family_member_can_share_mobile_number(
+    appointment_request,
+):
+    """A different person sharing the mobile gets a separate record."""
+
+    service = AppointmentService()
+
+    family_request = appointment_request.model_copy(
+        update={
+            "patient_name": "Ananya Morgan",
+        }
+    )
+
+    mock_db = MagicMock()
+    configure_new_patient_database(mock_db)
+
+    mock_transaction = MagicMock()
+    mock_transaction.__enter__.return_value = mock_db
+
+    with patch(
+        "app.services.appointment_service.SessionLocal.begin",
+        return_value=mock_transaction,
+    ):
+        result = service.create_request(family_request)
+
+    added_objects = [
+        call.args[0] for call in mock_db.add.call_args_list
+    ]
+
+    saved_patient = next(
+        obj for obj in added_objects
+        if isinstance(obj, Patient)
+    )
+
+    assert saved_patient.full_name == "Ananya Morgan"
+    assert saved_patient.normalized_name == "ananya morgan"
+    assert saved_patient.phone_number == "9876543210"
+
+    assert result.patient_id == "DRGP001"

@@ -2,7 +2,15 @@
 from datetime import datetime
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.config import settings
@@ -39,6 +47,14 @@ class Patient(Base):
 
     __tablename__ = "patients"
 
+    __table_args__ = (
+        UniqueConstraint(
+            "normalized_name",
+            "phone_number",
+            name="uq_patients_normalized_name_phone",
+        ),
+    )
+
     id: Mapped[int] = mapped_column(
         Integer,
         primary_key=True,
@@ -46,6 +62,11 @@ class Patient(Base):
     )
 
     full_name: Mapped[str] = mapped_column(
+        String(150),
+        nullable=False,
+    )
+
+    normalized_name: Mapped[str] = mapped_column(
         String(150),
         nullable=False,
     )
