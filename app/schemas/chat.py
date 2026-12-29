@@ -34,11 +34,16 @@ class ChatResponse(BaseModel):
     grounded: bool | None
     answered: bool | None
     reason: str
+
     status: Literal[
         "completed",
         "emergency",
         "collecting_repeat_prescription",
+        "collecting_cancellation",
+        "verification_required",
+        "failed",
     ]
+
     sources: list[SourceReference] = Field(default_factory=list)
 
     expected_input: Literal[
@@ -51,4 +56,8 @@ class ChatResponse(BaseModel):
         "patient_type",
         "patient_id_or_mobile",
         "patient_selection",
+        "full_name",
+        "mobile_number",
+        "appointment_selection",
+        "cancellation_confirmation",
     ] = "none"
