@@ -1,0 +1,452 @@
+import pytest
+from unittest.mock import MagicMock
+
+from app.services.appointment_cancellation_service import (
+    AppointmentCancellationService,
+)
+
+
+@pytest.fixture
+def appointment_service():
+    mock_service = MagicMock()
+    return AppointmentCancellationService(
+        appointment_service=mock_service
+    )
+
+
+def test_detects_appointment_cancellation_intent():
+    service = AppointmentCancellationService()
+
+    assert service._is_cancellation_intent(
+        "I want to cancel my appointment"
+    )
+
+    assert service._is_cancellation_intent(
+        "Please cancel my booking"
+    )
+
+    assert service._is_cancellation_intent(
+        "I need to call off my appointment"
+    )
+
+
+def test_ignores_unrelated_cancellation_intent():
+    service = AppointmentCancellationService()
+
+    assert not service._is_cancellation_intent(
+        "Cancel my repeat prescription"
+    )
+
+    assert not service._is_cancellation_intent(
+        "I want to cancel my subscription"
+    )
+
+
+def test_starts_cancellation_conversation(appointment_service):
+    result = appointment_service.process_message(
+        session_id="test-session",
+        message="I want to cancel my appointment",
+    )
+
+    assert result["expected_input"] == "full_name"
+    assert result["status"] == "collecting_cancellation"
+
+    assert (
+        appointment_service.sessions["test-session"]["step"]
+        == "collect_name"
+    )
+
+
+def test_does_not_start_for_unrelated_message(appointment_service):
+    result = appointment_service.process_message(
+        session_id="test-session",
+        message="What are your opening hours?",
+    )
+
+    assert result is None
+    assert "test-session" not in appointment_service.sessions
+
+
+def test_rejects_invalid_full_name(appointment_service):
+    appointment_service.process_message(
+        session_id="test-session",
+        message="I want to cancel my appointment",
+    )
+
+    result = appointment_service.process_message(
+        session_id="test-session",
+        message="Alex",
+    )
+
+    assert result["expected_input"] == "full_name"
+    assert (
+        appointment_service.sessions["test-session"]["step"]
+        == "collect_name"
+    )
+
+
+def test_accepts_valid_full_name(appointment_service):
+    appointment_service.process_message(
+        session_id="test-session",
+        message="I want to cancel my appointment",
+    )
+
+    result = appointment_service.process_message(
+        session_id="test-session",
+        message="Alex Morgan",
+    )
+
+    assert result["expected_input"] == "mobile_number"
+
+    state = appointment_service.sessions["test-session"]
+
+    assert state["patient_name"] == "Alex Morgan"
+    assert state["step"] == "collect_mobile"
+
+
+def test_rejects_invalid_session_id():
+    service = AppointmentCancellationService()
+
+    with pytest.raises(ValueError):
+        service.process_message("", "Cancel my appointment")
+
+
+def test_rejects_empty_message():
+    service = AppointmentCancellationService()
+
+    with pytest.raises(ValueError):
+        service.process_message("test-session", "")
+
+from datetime import datetime, timezone
+
+
+def test_verifies_patient_using_name_and_mobile(appointment_service):
+    appointment_service.appointment_service.find_patients_by_phone.return_value = [
+        {
+            "patient_id": "DRGP003",
+            "patient_name": "Alex Morgan",
+            "phone_number": "9876543210",
+        }
+    ]
+
+    state = {"patient_name": "alex morgan"}
+
+    result = appointment_service._verify_patient(
+        state,
+        "98765 43210",
+    )
+
+    assert state["patient_id"] == 3
+    assert state["phone_number"] == "9876543210"
+    assert result["expected_input"] == "appointment_selection"
+
+
+def test_rejects_wrong_name_for_registered_mobile(appointment_service):
+    appointment_service.appointment_service.find_patients_by_phone.return_value = [
+        {
+            "patient_id": "DRGP003",
+            "patient_name": "Alex Morgan",
+            "phone_number": "9876543210",
+        }
+    ]
+
+    state = {"patient_name": "John Smith"}
+
+    result = appointment_service._verify_patient(
+        state,
+        "9876543210",
+    )
+
+    assert state.get("patient_id") is None
+    assert "couldn't verify" in result["answer"].lower()
+
+
+def test_retrieves_only_verified_patients_appointments(appointment_service):
+    appointment_service.appointment_service.find_patient_appointments.return_value = [
+        {
+            "appointment_id": 4,
+            "patient_id": 3,
+            "patient_name": "Alex Morgan",
+            "appointment_time": datetime(
+                2027, 1, 7, 5, 0, tzinfo=timezone.utc
+            ),
+            "reason": "Consultation",
+            "status": "pending",
+        },
+        {
+            "appointment_id": 5,
+            "patient_id": 3,
+            "patient_name": "Alex Morgan",
+            "appointment_time": datetime(
+                2027, 1, 8, 6, 0, tzinfo=timezone.utc
+            ),
+            "reason": "Follow-up",
+            "status": "pending",
+        },
+    ]
+
+    state = {
+        "patient_id": 3,
+        "patient_name": "Alex Morgan",
+        "appointments": [],
+    }
+
+    result = appointment_service._load_patient_appointments(state)
+
+    appointment_service.appointment_service.find_patient_appointments.assert_called_once_with(3)
+
+    assert len(state["appointments"]) == 2
+    assert state["step"] == "appointment_selection"
+    assert result["expected_input"] == "appointment_selection"
+    assert "7 January 2027" in result["answer"]
+    assert "8 January 2027" in result["answer"]
+
+
+def test_excludes_completed_and_cancelled_appointments(appointment_service):
+    appointment_service.appointment_service.find_patient_appointments.return_value = [
+        {
+            "appointment_id": 4,
+            "patient_id": 3,
+            "patient_name": "Alex Morgan",
+            "appointment_time": datetime(
+                2027, 1, 7, 5, 0, tzinfo=timezone.utc
+            ),
+            "reason": "Consultation",
+            "status": "completed",
+        },
+        {
+            "appointment_id": 5,
+            "patient_id": 3,
+            "patient_name": "Alex Morgan",
+            "appointment_time": datetime(
+                2027, 1, 8, 6, 0, tzinfo=timezone.utc
+            ),
+            "reason": "Follow-up",
+            "status": "cancelled",
+        },
+    ]
+
+    state = {
+        "patient_id": 3,
+        "patient_name": "Alex Morgan",
+        "appointments": [],
+    }
+
+    result = appointment_service._load_patient_appointments(state)
+
+    assert state["appointments"] == []
+    assert result["status"] == "completed"
+    assert "couldn't find any upcoming" in result["answer"].lower()
+
+def test_selects_appointment_by_option_number(appointment_service):
+    state = {
+        "appointments": [
+            {
+                "appointment_id": 4,
+                "appointment_time_ist": datetime(
+                    2027, 1, 7, 10, 30,
+                    tzinfo=timezone.utc,
+                ),
+            },
+            {
+                "appointment_id": 5,
+                "appointment_time_ist": datetime(
+                    2027, 1, 8, 11, 30,
+                    tzinfo=timezone.utc,
+                ),
+            },
+        ]
+    }
+
+    result = appointment_service._select_appointment(
+        state,
+        "2",
+    )
+
+    assert state["selected_appointment"]["appointment_id"] == 5
+    assert state["step"] == "cancellation_confirmation"
+    assert result["expected_input"] == "cancellation_confirmation"
+
+
+def test_selects_appointment_by_reference_number(appointment_service):
+    state = {
+        "appointments": [
+            {
+                "appointment_id": 4,
+                "appointment_time_ist": datetime(
+                    2027, 1, 7, 10, 30,
+                    tzinfo=timezone.utc,
+                ),
+            },
+            {
+                "appointment_id": 5,
+                "appointment_time_ist": datetime(
+                    2027, 1, 8, 11, 30,
+                    tzinfo=timezone.utc,
+                ),
+            },
+        ]
+    }
+
+    result = appointment_service._select_appointment(
+        state,
+        "5",
+    )
+
+    # Note: "5" is also the second option number.
+    assert state["selected_appointment"]["appointment_id"] == 5
+    assert result["expected_input"] == "cancellation_confirmation"
+
+
+def test_rejects_invalid_appointment_selection(appointment_service):
+    state = {
+        "appointments": [
+            {
+                "appointment_id": 4,
+                "appointment_time_ist": datetime(
+                    2027, 1, 7, 10, 30,
+                    tzinfo=timezone.utc,
+                ),
+            }
+        ]
+    }
+
+    result = appointment_service._select_appointment(
+        state,
+        "99",
+    )
+
+    assert state.get("selected_appointment") is None
+    assert result["expected_input"] == "appointment_selection"
+
+
+def test_declining_cancellation_does_not_call_database(
+    appointment_service,
+):
+    session_id = "test-session"
+
+    selected = {
+        "appointment_id": 4,
+        "appointment_time_ist": datetime(
+            2027, 1, 7, 10, 30,
+            tzinfo=timezone.utc,
+        ),
+    }
+
+    state = {
+        "patient_id": 3,
+        "selected_appointment": selected,
+    }
+
+    appointment_service.sessions[session_id] = state
+
+    result = appointment_service._confirm_cancellation(
+        session_id,
+        state,
+        "No",
+    )
+
+    appointment_service.appointment_service.cancel_appointment.assert_not_called()
+
+    assert session_id not in appointment_service.sessions
+    assert "not been cancelled" in result["answer"].lower()
+    assert result["status"] == "completed"
+
+
+def test_confirmed_cancellation_calls_database(
+    appointment_service,
+):
+    session_id = "test-session"
+
+    selected = {
+        "appointment_id": 4,
+        "appointment_time_ist": datetime(
+            2027, 1, 7, 10, 30,
+            tzinfo=timezone.utc,
+        ),
+    }
+
+    state = {
+        "patient_id": 3,
+        "selected_appointment": selected,
+    }
+
+    appointment_service.sessions[session_id] = state
+    appointment_service.appointment_service.cancel_appointment.return_value = True
+
+    result = appointment_service._confirm_cancellation(
+        session_id,
+        state,
+        "Yes",
+    )
+
+    appointment_service.appointment_service.cancel_appointment.assert_called_once_with(
+        appointment_id=4,
+        patient_id=3,
+    )
+
+    assert session_id not in appointment_service.sessions
+    assert result["status"] == "completed"
+    assert "successfully cancelled" in result["answer"].lower()
+
+
+def test_database_failure_does_not_claim_success(
+    appointment_service,
+):
+    session_id = "test-session"
+
+    selected = {
+        "appointment_id": 4,
+        "appointment_time_ist": datetime(
+            2027, 1, 7, 10, 30,
+            tzinfo=timezone.utc,
+        ),
+    }
+
+    state = {
+        "patient_id": 3,
+        "selected_appointment": selected,
+    }
+
+    appointment_service.sessions[session_id] = state
+    appointment_service.appointment_service.cancel_appointment.return_value = False
+
+    result = appointment_service._confirm_cancellation(
+        session_id,
+        state,
+        "Yes",
+    )
+
+    assert result["status"] == "failed"
+    assert "successfully cancelled" not in result["answer"].lower()
+
+def test_shared_mobile_verifies_only_matching_family_member(
+    appointment_service,
+):
+    appointment_service.appointment_service.find_patients_by_phone.return_value = [
+        {
+            "patient_id": "DRGP003",
+            "patient_name": "Alex Morgan",
+            "phone_number": "9876543210",
+        },
+        {
+            "patient_id": "DRGP004",
+            "patient_name": "Sarah Morgan",
+            "phone_number": "9876543210",
+        },
+    ]
+
+    state = {
+        "patient_name": "Sarah Morgan",
+        "patient_id": None,
+    }
+
+    result = appointment_service._verify_patient(
+        state,
+        "9876543210",
+    )
+
+    # Sarah's identity must be selected, not Alex's.
+    assert state["patient_id"] == 4
+    assert state["patient_name"] == "Sarah Morgan"
+    assert result["expected_input"] == "appointment_selection"

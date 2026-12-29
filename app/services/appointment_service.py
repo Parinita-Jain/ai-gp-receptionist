@@ -61,6 +61,58 @@ class AppointmentService:
                 for patient in patients
             ]
 
+    def find_patient_appointments(
+        self,
+        patient_id: int,
+     ) -> list[dict]:
+        """Find appointments belonging to one verified patient."""
+
+        with SessionLocal() as db:
+            appointments = db.scalars(
+                select(Appointment)
+                .where(Appointment.patient_id == patient_id)
+                .order_by(Appointment.appointment_time)
+            ).all()
+
+            return [
+                {
+                    "appointment_id": appointment.id,
+                    "patient_id": appointment.patient_id,
+                    "patient_name": appointment.patient_name,
+                    "appointment_time": appointment.appointment_time,
+                    "reason": appointment.reason,
+                    "status": appointment.status,
+                }
+                for appointment in appointments
+            ]
+
+    def cancel_appointment(
+                self,
+                appointment_id: int,
+                patient_id: int,
+            ) -> bool:
+                """Cancel an eligible appointment belonging to the verified patient."""
+
+                with SessionLocal.begin() as db:
+                    appointment = db.scalar(
+                        select(Appointment)
+                        .where(
+                            Appointment.id == appointment_id,
+                            Appointment.patient_id == patient_id,
+                        )
+                        .with_for_update()
+                    )
+
+                    if appointment is None:
+                        return False
+
+                    if appointment.status not in {"pending", "confirmed"}:
+                        return False
+
+                    appointment.status = "cancelled"
+                    db.flush()
+
+                    return appointment.status == "cancelled"
     def create_request(
         self,
         request: AppointmentRequest,

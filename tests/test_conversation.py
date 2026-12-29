@@ -305,3 +305,92 @@ def test_patient_name_is_carried_into_appointment_workflow():
     assert result["expected_input"] == "phone"
     assert "Alex Morgan" in result["answer"]
     assert "mobile number" in result["answer"].lower()
+
+def test_appointment_cancellation_is_routed_correctly(conversation_service):
+    service, retrieval, llm = conversation_service
+
+    session_id = "appointment-cancellation-routing-test"
+
+    result = service.process_message(
+        session_id=session_id,
+        message="I want to cancel my appointment.",
+    )
+
+    # Cancellation workflow should start.
+    assert result["status"] == "collecting_cancellation"
+    assert "full name" in result["answer"].lower()
+
+    # Cancellation service should maintain its own session.
+    assert session_id in service.appointment_cancellation_service.sessions
+
+    # Other workflows should not handle this message.
+    assert session_id not in service.appointment_conversation_service.sessions
+    assert session_id not in service.repeat_prescription_sessions
+
+    # RAG and LLM should not be called.
+    retrieval.retrieve.assert_not_called()
+    llm.generate_response.assert_not_called()
+
+def test_cancellation_followup_stays_in_cancellation_workflow(
+    conversation_service,
+):
+    service, retrieval, llm = conversation_service
+
+    session_id = "cancellation-followup-test"
+
+    # Start cancellation.
+    service.process_message(
+        session_id=session_id,
+        message="I want to cancel my appointment.",
+    )
+
+    # Provide the patient's name.
+    result = service.process_message(
+        session_id=session_id,
+        message="Alex Morgan",
+    )
+
+    assert result["status"] == "collecting_cancellation"
+    assert "mobile number" in result["answer"].lower()
+
+    # Cancellation workflow should advance to mobile collection.
+    assert (
+        service.appointment_cancellation_service.sessions[session_id]["step"]
+        == "collect_mobile"
+    )
+
+    # Other workflows must not take over.
+    assert session_id not in service.appointment_conversation_service.sessions
+    assert session_id not in service.repeat_prescription_sessions
+
+    retrieval.retrieve.assert_not_called()
+    llm.generate_response.assert_not_called()
+
+def test_emergency_interrupts_active_cancellation(conversation_service):
+    service, retrieval, llm = conversation_service
+
+    session_id = "cancellation-emergency-test"
+
+    # Start cancellation.
+    service.process_message(
+        session_id=session_id,
+        message="I want to cancel my appointment.",
+    )
+
+    assert session_id in service.appointment_cancellation_service.sessions
+
+    # Emergency message must interrupt cancellation.
+    result = service.process_message(
+        session_id=session_id,
+        message="I am having severe chest pain.",
+    )
+
+    assert result["status"] == "emergency"
+    assert result["answer"] == get_emergency_response()
+
+    # Cancellation session must be cleared.
+    assert session_id not in service.appointment_cancellation_service.sessions
+
+    # Normal processing must be bypassed.
+    retrieval.retrieve.assert_not_called()
+    llm.generate_response.assert_not_called()

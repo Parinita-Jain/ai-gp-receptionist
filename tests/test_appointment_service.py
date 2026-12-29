@@ -354,3 +354,167 @@ def test_different_family_member_can_share_mobile_number(
     assert saved_patient.phone_number == "9876543210"
 
     assert result.patient_id == "DRGP001"
+
+def test_find_patient_appointments_returns_only_patient_records():
+    service = AppointmentService()
+
+    appointments = [
+        Appointment(
+            id=10,
+            patient_id=1,
+            patient_name="Alex Morgan",
+            phone_number="9876543210",
+            appointment_time=datetime(
+                2027, 1, 15, 10, 30,
+                tzinfo=timezone.utc,
+            ),
+            reason="Routine consultation",
+            status="pending",
+        )
+    ]
+
+    with patch(
+        "app.services.appointment_service.SessionLocal"
+    ) as mock_session:
+        mock_db = mock_session.return_value.__enter__.return_value
+        mock_db.scalars.return_value.all.return_value = appointments
+
+        result = service.find_patient_appointments(1)
+
+    assert len(result) == 1
+    assert result[0]["appointment_id"] == 10
+    assert result[0]["patient_id"] == 1
+    assert result[0]["patient_name"] == "Alex Morgan"
+
+
+def test_cancel_appointment_success():
+    service = AppointmentService()
+
+    appointment = Appointment(
+        id=10,
+        patient_id=1,
+        patient_name="Alex Morgan",
+        phone_number="9876543210",
+        appointment_time=datetime(
+            2027, 1, 15, 10, 30,
+            tzinfo=timezone.utc,
+        ),
+        reason="Routine consultation",
+        status="pending",
+    )
+
+    mock_db = MagicMock()
+    mock_db.scalar.return_value = appointment
+
+    mock_transaction = MagicMock()
+    mock_transaction.__enter__.return_value = mock_db
+
+    with patch(
+        "app.services.appointment_service.SessionLocal.begin",
+        return_value=mock_transaction,
+    ):
+        result = service.cancel_appointment(
+            appointment_id=10,
+            patient_id=1,
+        )
+
+    assert result is True
+    assert appointment.status == "cancelled"
+    mock_db.flush.assert_called_once()
+
+
+def test_cannot_cancel_another_patients_appointment():
+    service = AppointmentService()
+
+    mock_db = MagicMock()
+
+    # No appointment matches both the appointment ID
+    # and the verified patient's ID.
+    mock_db.scalar.return_value = None
+
+    mock_transaction = MagicMock()
+    mock_transaction.__enter__.return_value = mock_db
+
+    with patch(
+        "app.services.appointment_service.SessionLocal.begin",
+        return_value=mock_transaction,
+    ):
+        result = service.cancel_appointment(
+            appointment_id=10,
+            patient_id=2,
+        )
+
+    assert result is False
+    mock_db.flush.assert_not_called()
+
+
+@pytest.mark.parametrize("status", ["pending", "confirmed"])
+def test_cancel_appointment_allows_eligible_statuses(status):
+    service = AppointmentService()
+
+    appointment = Appointment(
+        id=10,
+        patient_id=1,
+        patient_name="Alex Morgan",
+        phone_number="9876543210",
+        appointment_time=datetime(
+            2027, 1, 15, 10, 30, tzinfo=timezone.utc
+        ),
+        reason="Routine consultation",
+        status=status,
+    )
+
+    mock_db = MagicMock()
+    mock_db.scalar.return_value = appointment
+
+    mock_transaction = MagicMock()
+    mock_transaction.__enter__.return_value = mock_db
+
+    with patch(
+        "app.services.appointment_service.SessionLocal.begin",
+        return_value=mock_transaction,
+    ):
+        result = service.cancel_appointment(
+            appointment_id=10,
+            patient_id=1,
+        )
+
+    assert result is True
+    assert appointment.status == "cancelled"
+    mock_db.flush.assert_called_once()
+
+
+@pytest.mark.parametrize("status", ["cancelled", "completed"])
+def test_cannot_cancel_ineligible_appointment_statuses(status):
+    service = AppointmentService()
+
+    appointment = Appointment(
+        id=10,
+        patient_id=1,
+        patient_name="Alex Morgan",
+        phone_number="9876543210",
+        appointment_time=datetime(
+            2027, 1, 15, 10, 30, tzinfo=timezone.utc
+        ),
+        reason="Routine consultation",
+        status=status,
+    )
+
+    mock_db = MagicMock()
+    mock_db.scalar.return_value = appointment
+
+    mock_transaction = MagicMock()
+    mock_transaction.__enter__.return_value = mock_db
+
+    with patch(
+        "app.services.appointment_service.SessionLocal.begin",
+        return_value=mock_transaction,
+    ):
+        result = service.cancel_appointment(
+            appointment_id=10,
+            patient_id=1,
+        )
+
+    assert result is False
+    assert appointment.status == status
+    mock_db.flush.assert_not_called()

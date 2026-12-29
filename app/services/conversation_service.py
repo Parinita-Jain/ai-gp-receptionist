@@ -14,6 +14,10 @@ from app.services.appointment_conversation_service import (
     AppointmentConversationService,
 )
 
+from app.services.appointment_cancellation_service import (
+    AppointmentCancellationService,
+)
+
 MAX_HISTORY_MESSAGES = 10
 logger = logging.getLogger(__name__)
 
@@ -26,6 +30,7 @@ class ConversationService:
         retrieval_service: RetrievalService | None = None,
         llm_service: LLMService | None = None,
         appointment_conversation_service: AppointmentConversationService | None = None,
+        appointment_cancellation_service: AppointmentCancellationService | None = None,
     ):
         self.retrieval_service = (
             retrieval_service or RetrievalService()
@@ -34,6 +39,10 @@ class ConversationService:
         self.appointment_conversation_service = (
             appointment_conversation_service
             or AppointmentConversationService()
+        )
+        self.appointment_cancellation_service = (
+            appointment_cancellation_service
+            or AppointmentCancellationService()
         )
 
         # In-memory conversation history, indexed by session ID.
@@ -346,6 +355,9 @@ class ConversationService:
         # Step 1: Check for emergencies before normal processing.
         if detect_emergency(message):
             self.appointment_conversation_service.cancel_session(session_id)
+            self.appointment_cancellation_service.cancel_session(session_id)
+            self.repeat_prescription_sessions.pop(session_id, None)
+
             
             answer = get_emergency_response()
 
@@ -363,6 +375,26 @@ class ConversationService:
                 "reason": "Emergency phrase detected. Normal processing skipped.",
                 "status": "emergency",
                 "sources": [],
+            }
+
+        # Handle appointment cancellation before other conversational workflows.
+        cancellation_result = (
+            self.appointment_cancellation_service.process_message(
+                session_id=session_id,
+                message=message,
+            )
+        )
+
+        if cancellation_result is not None:
+            self._save_turn(
+                session_id,
+                message,
+                cancellation_result["answer"],
+            )
+
+            return {
+                "session_id": session_id,
+                **cancellation_result,
             }
 
         # Step 2: Handle repeat-prescription conversations.

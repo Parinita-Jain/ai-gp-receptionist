@@ -1,0 +1,579 @@
+import re
+from datetime import datetime, timezone
+from threading import Lock
+from zoneinfo import ZoneInfo
+
+from app.services.appointment_service import AppointmentService
+from app.services.patient_identity import (
+    normalize_indian_phone,
+    normalize_patient_name,
+)
+
+
+IST = ZoneInfo("Asia/Kolkata")
+
+
+class AppointmentCancellationService:
+    """Manage appointment cancellation across conversation turns."""
+
+    def __init__(
+        self,
+        appointment_service: AppointmentService | None = None,
+    ):
+        self.appointment_service = (
+            appointment_service or AppointmentService()
+        )
+
+        self.sessions: dict[str, dict] = {}
+        self.lock = Lock()
+        self.session_locks: dict[str, Lock] = {}
+
+    def _get_session_lock(self, session_id: str) -> Lock:
+        """Get or create a lock dedicated to one conversation."""
+
+        with self.lock:
+            if session_id not in self.session_locks:
+                self.session_locks[session_id] = Lock()
+
+            return self.session_locks[session_id]
+
+    def cancel_session(self, session_id: str) -> None:
+        """Clear an active cancellation workflow."""
+
+        session_lock = self._get_session_lock(session_id)
+
+        with session_lock:
+            self.sessions.pop(session_id, None)
+
+    def _response(
+        self,
+        answer: str,
+        reason: str,
+        expected_input: str = "none",
+        status: str = "collecting_cancellation",
+    ) -> dict:
+        """Return a consistent receptionist response."""
+
+        return {
+            "answer": answer,
+            "grounded": True,
+            "answered": False,
+            "reason": reason,
+            "status": status,
+            "sources": [],
+            "expected_input": expected_input,
+        }
+    
+
+    @staticmethod
+    def _format_appointment_time(value: datetime) -> str:
+        """Format appointment time in Indian Standard Time."""
+
+        if value.tzinfo is None:
+            # Database-naive timestamps are treated as UTC.
+            value = value.replace(tzinfo=timezone.utc)
+
+        return value.astimezone(IST).strftime(
+            "%A, %d %B %Y at %I:%M %p"
+        )
+
+    @staticmethod
+    def _is_cancellation_intent(message: str) -> bool:
+        """Detect an explicit request to cancel an existing appointment."""
+
+        patterns = [
+            r"\bcancel\b.*\b(appointment|booking)\b",
+            r"\b(appointment|booking)\b.*\bcancel\b",
+            r"\bcall off\b.*\b(appointment|booking)\b",
+            r"\bwithdraw\b.*\bappointment\b",
+        ]
+
+        return any(
+            re.search(pattern, message, re.IGNORECASE)
+            for pattern in patterns
+        )
+
+    @staticmethod
+    def _is_valid_full_name(value: str) -> bool:
+        """Validate a patient's full name."""
+
+        name = value.strip()
+
+        return bool(
+            re.fullmatch(
+                r"[A-Za-z][A-Za-z'’-]*"
+                r"(?:\s+[A-Za-z][A-Za-z'’-]*){1,3}",
+                name,
+            )
+        )
+
+    
+    def _start_cancellation(self, session_id: str) -> dict:
+        """Start a new appointment cancellation conversation."""
+
+        self.sessions[session_id] = {
+            "step": "collect_name",
+            "patient_name": None,
+            "phone_number": None,
+            "patient_id": None,
+            "appointments": [],
+            "selected_appointment": None,
+        }
+
+        return self._response(
+            "Certainly. I can help you with cancelling an "
+            "existing appointment. Could you please provide "
+            "your full name as registered with the practice?",
+            "Appointment cancellation requested.",
+            "full_name",
+        )
+
+    def _verify_patient(
+        self,
+        state: dict,
+        phone_input: str,
+    ) -> dict:
+        """Verify a patient using both full name and registered mobile."""
+
+        try:
+            phone_number = normalize_indian_phone(phone_input)
+            normalized_name = normalize_patient_name(
+                state["patient_name"]
+            )
+        except ValueError:
+            return self._response(
+                "That mobile number doesn't appear to be valid. "
+                "Please provide a valid 10-digit Indian mobile number.",
+                "Invalid patient identity details.",
+                "mobile_number",
+            )
+
+        matches = self.appointment_service.find_patients_by_phone(
+            phone_number
+        )
+
+        exact_matches = [
+            patient
+            for patient in matches
+            if normalize_patient_name(patient["patient_name"])
+            == normalized_name
+        ]
+
+        if len(exact_matches) == 0:
+            return self._response(
+                "I couldn't verify a patient record matching both "
+                "that name and mobile number. Please check the "
+                "details and try again.",
+                "No exact patient identity match found.",
+                "mobile_number",
+            )
+
+        if len(exact_matches) > 1:
+            # Duplicate exact identities should never be silently selected.
+            return self._response(
+                "I found multiple records matching those details. "
+                "Please contact the practice team for assistance.",
+                "Multiple exact patient identity matches found.",
+                status="verification_required",
+            )
+
+        patient = exact_matches[0]
+
+        state["patient_id"] = int(
+            patient["patient_id"][4:]
+        )
+        state["patient_name"] = patient["patient_name"]
+        state["phone_number"] = phone_number
+
+        return self._response(
+            f"Thank you, {patient['patient_name']}. "
+            "I've verified your patient details. "
+            "I'll now check your appointments.",
+            "Patient identity verified.",
+            "appointment_selection",
+        )
+
+    def _load_patient_appointments(self, state: dict) -> dict:
+        """Retrieve eligible future appointments for one verified patient."""
+
+        if state["patient_id"] is None:
+            return self._response(
+                "I couldn't verify your patient details. "
+                "Please provide your details again.",
+                "Patient verification is required.",
+                "full_name",
+            )
+
+        appointments = self.appointment_service.find_patient_appointments(
+            state["patient_id"]
+        )
+
+        now = datetime.now(IST)
+
+        eligible_appointments = []
+
+        for appointment in appointments:
+            if appointment["status"] not in {"pending", "confirmed"}:
+                continue
+
+            appointment_time = appointment["appointment_time"]
+
+            if appointment_time.tzinfo is None:
+                appointment_time = appointment_time.replace(
+                    tzinfo=timezone.utc
+                )
+
+            appointment_time = appointment_time.astimezone(IST)
+
+            if appointment_time <= now:
+                continue
+
+            appointment["appointment_time_ist"] = appointment_time
+            eligible_appointments.append(appointment)
+
+        state["appointments"] = eligible_appointments
+        state["step"] = "appointment_selection"
+
+        if not eligible_appointments:
+            return self._response(
+                f"I couldn't find any upcoming pending or confirmed "
+                f"appointments for {state['patient_name']}. "
+                "There is nothing available to cancel.",
+                "No eligible upcoming appointments found.",
+                status="completed",
+            )
+
+        appointment_options = []
+
+        for index, appointment in enumerate(
+            eligible_appointments,
+            start=1,
+        ):
+            formatted_time = self._format_appointment_time(
+                appointment["appointment_time_ist"]
+            )
+
+            appointment_options.append(
+                f"{index}. {formatted_time} "
+                f"(Reference {appointment['appointment_id']})"
+            )
+
+        options = "\n".join(appointment_options)
+
+        return self._response(
+            f"I found the following upcoming appointments "
+            f"for {state['patient_name']}:\n\n"
+            f"{options}\n\n"
+            "Which appointment would you like to cancel? "
+            "Please tell me the option number.",
+            "Eligible appointments retrieved for verified patient.",
+            "appointment_selection",
+        )
+
+    def _select_appointment(
+        self,
+        state: dict,
+        message: str,
+    ) -> dict:
+        """Select an appointment by option number or date and time."""
+
+        selection = message.strip()
+        appointments = state["appointments"]
+        selected = None
+
+        # First, support selection by displayed option number.
+        if re.fullmatch(r"\d+", selection):
+            selected_number = int(selection)
+
+            # First, interpret the number as the displayed option number.
+            if 1 <= selected_number <= len(appointments):
+                selected = appointments[selected_number - 1]
+
+            # If it is not a valid option number, try the appointment reference.
+            else:
+                selected = next(
+                    (
+                        appointment
+                        for appointment in appointments
+                        if appointment["appointment_id"] == selected_number
+                    ),
+                    None,
+                )
+        
+        # Otherwise, attempt exact date-and-time matching.
+        if selected is None:
+            date_formats = [
+                "%d %B %Y at %I:%M %p",
+                "%d %B %Y %I:%M %p",
+                "%d %b %Y at %I:%M %p",
+                "%d %b %Y %I:%M %p",
+                "%d-%m-%Y %H:%M",
+                "%Y-%m-%d %H:%M",
+            ]
+
+            parsed_datetime = None
+
+            for date_format in date_formats:
+                try:
+                    parsed_datetime = datetime.strptime(
+                        selection,
+                        date_format,
+                    ).replace(tzinfo=IST)
+                    break
+                except ValueError:
+                    continue
+
+            if parsed_datetime is not None:
+                matches = [
+                    appointment
+                    for appointment in appointments
+                    if appointment["appointment_time_ist"]
+                    == parsed_datetime
+                ]
+
+                if len(matches) == 1:
+                    selected = matches[0]
+
+        if selected is None:
+            return self._response(
+                "I couldn't identify that appointment. "
+                "Please provide its option number or its exact "
+                "date and time as displayed.",
+                "Appointment selection not found or ambiguous.",
+                "appointment_selection",
+            )
+
+        state["selected_appointment"] = selected
+        state["step"] = "cancellation_confirmation"
+
+        formatted_time = self._format_appointment_time(
+            selected["appointment_time_ist"]
+        )
+
+        return self._response(
+            f"You selected the appointment scheduled for "
+            f"{formatted_time}, with reference number "
+            f"{selected['appointment_id']}. "
+            "Are you sure you want to cancel this appointment?",
+            "Appointment selected; explicit cancellation confirmation required.",
+            "cancellation_confirmation",
+        )
+
+    def _confirm_cancellation(
+        self,
+        session_id: str,
+        state: dict,
+        message: str,
+    ) -> dict:
+        """Cancel the selected appointment only after explicit confirmation."""
+
+        normalized = message.lower().strip()
+        normalized = re.sub(r"[^a-z0-9\s]", " ", normalized)
+        normalized = " ".join(normalized.split())
+
+        affirmative = {
+            "yes",
+            "yes please",
+            "yes cancel it",
+            "please cancel it",
+            "cancel it",
+            "confirm",
+            "confirmed",
+            "go ahead",
+            "please proceed",
+        }
+
+        negative = {
+            "no",
+            "no thanks",
+            "no thank you",
+            "do not cancel",
+            "dont cancel",
+            "don't cancel",
+            "keep it",
+            "keep the appointment",
+        }
+
+        if normalized in negative:
+            self.sessions.pop(session_id, None)
+
+            return self._response(
+                "No problem. Your appointment has not been cancelled. "
+                "Is there anything else I can help you with?",
+                "Caller declined appointment cancellation.",
+                status="completed",
+            )
+
+        if normalized not in affirmative:
+            return self._response(
+                "Please confirm whether you want to cancel this "
+                "appointment. You can say yes or no.",
+                "Explicit cancellation confirmation required.",
+                "cancellation_confirmation",
+            )
+
+        selected = state["selected_appointment"]
+
+        if selected is None or state["patient_id"] is None:
+            self.sessions.pop(session_id, None)
+
+            return self._response(
+                "I couldn't complete the cancellation because the "
+                "appointment details could not be verified. "
+                "Please contact the practice team.",
+                "Missing verified patient or appointment details.",
+                status="failed",
+            )
+
+        try:
+            cancelled = self.appointment_service.cancel_appointment(
+                appointment_id=selected["appointment_id"],
+                patient_id=state["patient_id"],
+            )
+        except Exception:
+            self.sessions.pop(session_id, None)
+
+            return self._response(
+                "I'm sorry, but I couldn't process the cancellation "
+                "due to a system issue. Please contact the practice team.",
+                "Database error during appointment cancellation.",
+                status="failed",
+            )
+
+        self.sessions.pop(session_id, None)
+
+        if not cancelled:
+            return self._response(
+                "I couldn't cancel that appointment. Its status may "
+                "have changed, or it may no longer be eligible for "
+                "cancellation. Please contact the practice team.",
+                "Appointment cancellation was not completed.",
+                status="failed",
+            )
+
+        formatted_time = self._format_appointment_time(
+            selected["appointment_time_ist"]
+        )
+
+        return self._response(
+            f"Your appointment scheduled for {formatted_time} "
+            f"(reference {selected['appointment_id']}) has been "
+            "successfully cancelled.",
+            "Appointment cancellation confirmed by the database.",
+            status="completed",
+        )
+
+    def process_message(
+        self,
+        session_id: str,
+        message: str,
+    ) -> dict | None:
+        """Process one turn of an appointment cancellation conversation."""
+
+        if not session_id or not session_id.strip():
+            raise ValueError("Session ID cannot be empty.")
+
+        if not message or not message.strip():
+            raise ValueError("User message cannot be empty.")
+
+        session_id = session_id.strip()
+        message = message.strip()
+
+        session_lock = self._get_session_lock(session_id)
+
+        with session_lock:
+            state = self.sessions.get(session_id)
+
+            # Start a cancellation workflow only for explicit intent.
+            if state is None:
+                if not self._is_cancellation_intent(message):
+                    return None
+
+                return self._start_cancellation(session_id)
+
+            lower_message = message.lower().strip().rstrip(".!?")
+
+            # Allow the caller to abandon the cancellation workflow.
+            if lower_message in {
+                "never mind",
+                "nevermind",
+                "stop",
+                "forget it",
+                "abort",
+                "cancel request",
+                "cancel this request",
+            }:
+                self.sessions.pop(session_id, None)
+
+                return self._response(
+                    "No problem. I have stopped the cancellation request. "
+                    "Your appointment has not been cancelled.",
+                    "Caller abandoned cancellation workflow.",
+                    status="completed",
+                )
+
+            step = state["step"]
+
+            # Step 1: Collect the patient's full name.
+            if step == "collect_name":
+                if not self._is_valid_full_name(message):
+                    return self._response(
+                        "Please provide your full name as registered "
+                        "with the practice.",
+                        "A valid full name is required.",
+                        "full_name",
+                    )
+
+                state["patient_name"] = message.strip()
+                state["step"] = "collect_mobile"
+
+                return self._response(
+                    f"Thank you, {state['patient_name']}. "
+                    "Please provide your registered 10-digit "
+                    "mobile number.",
+                    "Patient name collected.",
+                    "mobile_number",
+                )
+
+            # Step 2: Verify the name and registered mobile number.
+            if step == "collect_mobile":
+                verification = self._verify_patient(
+                    state,
+                    message,
+                )
+
+                if state["patient_id"] is None:
+                    return verification
+
+                # Step 3: Retrieve eligible appointments.
+                result = self._load_patient_appointments(state)
+
+                if result["status"] == "completed":
+                    self.sessions.pop(session_id, None)
+
+                return result
+
+            # Step 4: Select the appointment to cancel.
+            if step == "appointment_selection":
+                return self._select_appointment(
+                    state,
+                    message,
+                )
+
+            # Step 5: Require explicit cancellation confirmation.
+            if step == "cancellation_confirmation":
+                return self._confirm_cancellation(
+                    session_id,
+                    state,
+                    message,
+                )
+
+            # Unknown state: safely terminate the workflow.
+            self.sessions.pop(session_id, None)
+
+            return self._response(
+                "I'm sorry, the cancellation session encountered "
+                "an unexpected issue. Please start again.",
+                "Unknown cancellation workflow state.",
+                status="failed",
+            )
