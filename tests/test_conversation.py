@@ -433,13 +433,19 @@ def test_unhandled_booking_request_never_reaches_llm():
     llm_service.generate_response.assert_not_called()
 
 
-def test_booking_information_question_still_reaches_rag():
+@pytest.mark.parametrize(
+    "message",
+    [
+        "How do I book an appointment?",
+        "How do I book an appointemnt?",
+    ],
+)
+def test_booking_information_question_still_reaches_rag(message):
     retrieval_service = MagicMock()
     llm_service = MagicMock()
     appointment_service = MagicMock()
 
     appointment_service.process_message.return_value = None
-
     retrieval_service.retrieve.return_value = []
 
     llm_service.generate_response.return_value = MagicMock(
@@ -457,10 +463,11 @@ def test_booking_information_question_still_reaches_rag():
 
     result = service.process_message(
         session_id="booking-information-test",
-        message="How do I book an appointment?",
+        message=message,
     )
 
     assert result["status"] == "completed"
 
+    appointment_service.process_message.assert_called_once()
     retrieval_service.retrieve.assert_called_once()
     llm_service.generate_response.assert_called_once()
