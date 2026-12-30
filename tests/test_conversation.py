@@ -395,6 +395,7 @@ def test_emergency_interrupts_active_cancellation(conversation_service):
     retrieval.retrieve.assert_not_called()
     llm.generate_response.assert_not_called()
 
+
 def test_unhandled_booking_request_never_reaches_llm():
     retrieval_service = MagicMock()
     llm_service = MagicMock()

@@ -1031,6 +1031,7 @@ def test_existing_patient_id_is_passed_when_submitting_appointment():
     assert call_args.kwargs["patient_id"] == 2
     assert call_args.args[0].patient_name == "Jamie Morgan"
 
+
 def test_failed_submission_does_not_retry_automatically():
     service, appointment_service = create_test_service()
 
