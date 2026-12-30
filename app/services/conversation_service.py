@@ -93,6 +93,42 @@ class ConversationService:
             self.sessions[session_id] = history[-MAX_HISTORY_MESSAGES:]
 
     @staticmethod
+    def _is_explicit_booking_request(message: str) -> bool:
+        """Identify requests to make an appointment, not questions about the process."""
+
+        normalized = message.lower().strip()
+
+        # Informational questions should continue through RAG.
+        informational_patterns = [
+            r"^how\s+(do|can|would)\s+i\s+book\b",
+            r"^how\s+(does|do)\s+.*\b(book|schedule)\b",
+            r"^(what|which)\s+.*\b(appointment|booking)\b",
+            r"^(can|do)\s+i\s+.*\b(need|require)\s+an?\s+appointment\b",
+            r"^explain\b.*\b(appointment|booking)\b",
+        ]
+
+        if any(
+            re.search(pattern, normalized)
+            for pattern in informational_patterns
+        ):
+            return False
+
+        action_pattern = (
+            r"\b(book|booking|schedule|scheduling|"
+            r"arrange|reserve|make)\b"
+        )
+
+        appointment_pattern = (
+            r"\b(appointment|appointmant|aapointemnt|"
+            r"appointement|appointmnt)\b"
+        )
+
+        return bool(
+            re.search(action_pattern, normalized)
+            and re.search(appointment_pattern, normalized)
+        )
+
+    @staticmethod
     def _extract_patient_name(message: str) -> str | None:
         """Extract a name explicitly introduced by the caller."""
 
@@ -396,7 +432,6 @@ class ConversationService:
                 "session_id": session_id,
                 **cancellation_result,
             }
-
         # Step 2: Handle repeat-prescription conversations.
         with self.lock:
             known_patient_name = self.patient_names.get(session_id)
@@ -418,8 +453,7 @@ class ConversationService:
                 "session_id": session_id,
                 **repeat_result,
             }
-
-        # Step 2: Handle structured appointment conversations.
+        # Step 3: Handle structured appointment conversations.
         with self.lock:
             known_patient_name = self.patient_names.get(session_id)
 
@@ -443,9 +477,35 @@ class ConversationService:
                 **appointment_result,
             }
 
+        # Prevent unhandled booking requests from reaching the general LLM.
+        if self._is_explicit_booking_request(message):
+            answer = (
+                "I'd be happy to help you book an appointment. "
+                "I couldn't understand your request clearly. "
+                "Could you please repeat or rephrase it?"
+            )
+
+            self._save_turn(
+                session_id,
+                message,
+                answer,
+            )
+
+            return {
+                "session_id": session_id,
+                "answer": answer,
+                "grounded": False,
+                "answered": False,
+                "reason": (
+                    "Explicit booking request was not handled by "
+                    "the structured appointment workflow."
+                ),
+                "status": "clarification_required",
+                "sources": [],
+                "expected_input": "booking_request",
+            }
         # Step 3: Get recent conversation history.
         history = self._get_history(session_id)
-
 
         # Step 4: Retrieve relevant knowledge.
         total_start = time.perf_counter()

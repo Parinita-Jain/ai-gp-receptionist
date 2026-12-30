@@ -394,3 +394,73 @@ def test_emergency_interrupts_active_cancellation(conversation_service):
     # Normal processing must be bypassed.
     retrieval.retrieve.assert_not_called()
     llm.generate_response.assert_not_called()
+
+
+def test_unhandled_booking_request_never_reaches_llm():
+    retrieval_service = MagicMock()
+    llm_service = MagicMock()
+    appointment_service = MagicMock()
+
+    # Simulate a booking request that the structured workflow
+    # could not recognise.
+    appointment_service.process_message.return_value = None
+
+    # Simulate an unsafe LLM response.
+    llm_service.generate_response.return_value = MagicMock(
+        grounded=True,
+        answered=True,
+        answer="Your appointment has been successfully booked.",
+        reason="Appointment booked.",
+    )
+
+    service = ConversationService(
+        retrieval_service=retrieval_service,
+        llm_service=llm_service,
+        appointment_conversation_service=appointment_service,
+    )
+
+    result = service.process_message(
+        session_id="booking-safeguard-test",
+        message="Please arrange my appointmnt.",
+    )
+
+    assert result["status"] == "clarification_required"
+    assert result["answered"] is False
+    assert "repeat or rephrase" in result["answer"].lower()
+
+    # Neither retrieval nor the LLM should handle this request.
+    retrieval_service.retrieve.assert_not_called()
+    llm_service.generate_response.assert_not_called()
+
+
+def test_booking_information_question_still_reaches_rag():
+    retrieval_service = MagicMock()
+    llm_service = MagicMock()
+    appointment_service = MagicMock()
+
+    appointment_service.process_message.return_value = None
+
+    retrieval_service.retrieve.return_value = []
+
+    llm_service.generate_response.return_value = MagicMock(
+        grounded=True,
+        answered=True,
+        answer="You can book an appointment by contacting the practice.",
+        reason="Booking information provided.",
+    )
+
+    service = ConversationService(
+        retrieval_service=retrieval_service,
+        llm_service=llm_service,
+        appointment_conversation_service=appointment_service,
+    )
+
+    result = service.process_message(
+        session_id="booking-information-test",
+        message="How do I book an appointment?",
+    )
+
+    assert result["status"] == "completed"
+
+    retrieval_service.retrieve.assert_called_once()
+    llm_service.generate_response.assert_called_once()

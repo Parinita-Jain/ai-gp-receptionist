@@ -64,6 +64,8 @@ def test_information_questions_do_not_start_booking(message):
         "Please book an appointment",
         "I need an appointment",
         "Can you book me an appointment?",
+        "I want to book an aapointemnt",
+        "Please schedule an appointmant",
     ],
 )
 def test_explicit_booking_requests_start_workflow(message):
@@ -1028,3 +1030,38 @@ def test_existing_patient_id_is_passed_when_submitting_appointment():
 
     assert call_args.kwargs["patient_id"] == 2
     assert call_args.args[0].patient_name == "Jamie Morgan"
+
+
+def test_failed_submission_does_not_retry_automatically():
+    service, appointment_service = create_test_service()
+
+    appointment_service.create_request.side_effect = RuntimeError(
+        "Database connection failed"
+    )
+
+    appointment_time = datetime(
+        2027, 1, 5, 10, 30,
+        tzinfo=ZoneInfo("Asia/Kolkata"),
+    )
+
+    service.sessions["failure-test"] = {
+        "step": "confirm_submission",
+        "patient_id": 2,
+        "patient_name": "Jamie Morgan",
+        "phone_number": "9000000000",
+        "appointment_time": appointment_time,
+        "reason": "Routine consultation",
+    }
+
+    # First submission attempt fails.
+    result = service.process_message("failure-test", "yes")
+
+    assert result["status"] == "error"
+    assert result["answered"] is False
+    assert service.sessions["failure-test"]["step"] == "submission_error"
+
+    # A subsequent confirmation must not trigger another DB attempt.
+    second_result = service.process_message("failure-test", "yes")
+
+    assert second_result["status"] == "error"
+    appointment_service.create_request.assert_called_once()

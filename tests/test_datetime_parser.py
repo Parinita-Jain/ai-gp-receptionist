@@ -242,7 +242,7 @@ def test_parser_handles_day_after_tomorrow_without_groq():
     "expression, expected_days",
     [
         ("this Friday at 10 AM", "this"),
-        ("coming Wednesday at 11:30 AM", "this"),
+        ("coming Wednesday at 11:30 AM", "coming"),
         ("next Monday at 2 PM", "next"),
     ],
 )
@@ -269,7 +269,7 @@ def test_parser_handles_weekday_expressions(
 
     days_ahead = (target_weekday - today.weekday()) % 7
 
-    if expected_days == "next" and days_ahead == 0:
+    if expected_days in ("next", "coming") and days_ahead == 0:
         days_ahead = 7
 
     expected_date = today + timedelta(days=days_ahead)

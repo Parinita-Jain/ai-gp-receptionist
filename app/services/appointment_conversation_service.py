@@ -1,5 +1,7 @@
+import logging
 import re
 from datetime import datetime, time
+from difflib import SequenceMatcher
 from threading import Lock
 from zoneinfo import ZoneInfo
 
@@ -8,6 +10,7 @@ from app.services.appointment_service import AppointmentService
 from app.services.datetime_parser import DateTimeParserService
 from app.services.patient_identity import normalize_patient_name
 
+logger = logging.getLogger(__name__)
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -277,6 +280,30 @@ class AppointmentConversationService:
 
         return None
 
+    @staticmethod
+    def _normalize_appointment_spelling(message: str) -> str:
+        """Correct minor spelling errors in the word appointment."""
+
+        def correct_word(match: re.Match) -> str:
+            word = match.group(0)
+
+            similarity = SequenceMatcher(
+                None,
+                word.lower(),
+                "appointment",
+            ).ratio()
+
+            if similarity >= 0.78:
+                return "appointment"
+
+            return word
+
+        return re.sub(
+            r"\b[a-zA-Z]{9,13}\b",
+            correct_word,
+            message,
+        )
+
     def process_message(
         self,
         session_id: str,
@@ -290,7 +317,7 @@ class AppointmentConversationService:
         if not message:
             return None
 
-        lower_message = message.lower()
+        lower_message = self._normalize_appointment_spelling(message).lower()
 
         session_lock = self._get_session_lock(session_id)
 
@@ -364,6 +391,26 @@ class AppointmentConversationService:
                 )
 
             step = state["step"]
+
+            # A failed or uncertain submission must never be retried
+            # automatically or passed to the general LLM workflow.
+            if step == "submission_error":
+                return {
+                    "answer": (
+                        "I still cannot verify whether your appointment "
+                        "request was saved. Please contact the practice "
+                        "to check before making another request."
+                    ),
+                    "grounded": False,
+                    "answered": False,
+                    "reason": (
+                        "Appointment submission outcome remains uncertain."
+                    ),
+                    "status": "error",
+                    "sources": [],
+                    "expected_input": "none",
+                }
+
 
             is_datetime_step = step in {
                 "collect_datetime",
@@ -1084,10 +1131,36 @@ class AppointmentConversationService:
                         reason=state["reason"],
                     )
 
-                    result = self.appointment_service.create_request(
-                        request,
-                        patient_id=state.get("patient_id"),
-                    )
+                    try:
+                        result = self.appointment_service.create_request(
+                            request,
+                            patient_id=state.get("patient_id"),
+                        )
+                    except Exception:
+                        logger.exception(
+                            "Appointment submission failed for session %s",
+                            session_id,
+                        )
+
+                        state["step"] = "submission_error"
+
+                        return {
+                            "answer": (
+                                "I'm sorry, but I couldn't confirm that "
+                                "your appointment request was saved. "
+                                "Please contact the practice to verify "
+                                "the request before trying again."
+                            ),
+                            "grounded": False,
+                            "answered": False,
+                            "reason": (
+                                "Appointment persistence could not "
+                                "be confirmed."
+                            ),
+                            "status": "error",
+                            "sources": [],
+                            "expected_input": "none",
+                        }
 
                     del self.sessions[session_id]
 
