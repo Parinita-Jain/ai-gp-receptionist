@@ -494,7 +494,7 @@ class ConversationService:
             return {
                 "session_id": session_id,
                 "answer": answer,
-                "grounded": False,  # CHANGE THIS
+                "grounded": False,
                 "answered": False,
                 "reason": (
                     "Explicit booking request was not handled by "
