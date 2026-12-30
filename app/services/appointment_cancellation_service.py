@@ -253,20 +253,25 @@ class AppointmentCancellationService:
                 appointment["appointment_time_ist"]
             )
 
+            if appointment["status"] == "pending":
+                appointment_type = "Pending request - awaiting practice confirmation"
+            else:
+                appointment_type = "Confirmed appointment"
+
             appointment_options.append(
-                f"{index}. {formatted_time} "
+                f"{index}. {formatted_time} - {appointment_type} "
                 f"(Reference {appointment['appointment_id']})"
             )
 
         options = "\n".join(appointment_options)
 
         return self._response(
-            f"I found the following upcoming appointments "
+            f"I found the following upcoming appointment records "
             f"for {state['patient_name']}:\n\n"
             f"{options}\n\n"
-            "Which appointment would you like to cancel? "
+            "Which one would you like to withdraw or cancel? "
             "Please tell me the option number.",
-            "Eligible appointments retrieved for verified patient.",
+            "Eligible appointment records retrieved for verified patient.",
             "appointment_selection",
         )
 
@@ -350,12 +355,24 @@ class AppointmentCancellationService:
             selected["appointment_time_ist"]
         )
 
+        if selected["status"] == "pending":
+            confirmation_message = (
+                f"You selected the appointment request for {formatted_time}, "
+                f"with reference number {selected['appointment_id']}. "
+                "This request is still awaiting confirmation by the practice. "
+                "Would you like to withdraw this request?"
+            )
+        else:
+            confirmation_message = (
+                f"You selected the confirmed appointment scheduled for "
+                f"{formatted_time}, with reference number "
+                f"{selected['appointment_id']}. "
+                "Are you sure you want to cancel this appointment?"
+            )
+
         return self._response(
-            f"You selected the appointment scheduled for "
-            f"{formatted_time}, with reference number "
-            f"{selected['appointment_id']}. "
-            "Are you sure you want to cancel this appointment?",
-            "Appointment selected; explicit cancellation confirmation required.",
+            confirmation_message,
+            "Appointment selected; explicit withdrawal or cancellation confirmation required.",
             "cancellation_confirmation",
         )
 
@@ -455,11 +472,24 @@ class AppointmentCancellationService:
             selected["appointment_time_ist"]
         )
 
+        if selected["status"] == "pending":
+            success_message = (
+                f"Your appointment request for {formatted_time} "
+                f"(reference {selected['appointment_id']}) has been "
+                "successfully withdrawn. It was not a confirmed appointment."
+            )
+            reason = "Pending appointment request successfully withdrawn."
+        else:
+            success_message = (
+                f"Your confirmed appointment scheduled for {formatted_time} "
+                f"(reference {selected['appointment_id']}) has been "
+                "successfully cancelled."
+            )
+            reason = "Confirmed appointment successfully cancelled."
+
         return self._response(
-            f"Your appointment scheduled for {formatted_time} "
-            f"(reference {selected['appointment_id']}) has been "
-            "successfully cancelled.",
-            "Appointment cancellation confirmed by the database.",
+            success_message,
+            reason,
             status="completed",
         )
 

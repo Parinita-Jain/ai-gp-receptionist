@@ -181,7 +181,7 @@ def test_retrieves_only_verified_patients_appointments(appointment_service):
                 2027, 1, 8, 6, 0, tzinfo=timezone.utc
             ),
             "reason": "Follow-up",
-            "status": "pending",
+            "status": "confirmed",
         },
     ]
 
@@ -200,6 +200,10 @@ def test_retrieves_only_verified_patients_appointments(appointment_service):
     assert result["expected_input"] == "appointment_selection"
     assert "7 January 2027" in result["answer"]
     assert "8 January 2027" in result["answer"]
+    assert "pending request" in result["answer"].lower()
+    assert "awaiting practice confirmation" in result["answer"].lower()
+    assert "confirmed appointment" in result["answer"].lower()
+    assert "withdraw or cancel" in result["answer"].lower()
 
 
 def test_excludes_completed_and_cancelled_appointments(appointment_service):
@@ -243,6 +247,7 @@ def test_selects_appointment_by_option_number(appointment_service):
         "appointments": [
             {
                 "appointment_id": 4,
+                "status": "pending",
                 "appointment_time_ist": datetime(
                     2027, 1, 7, 10, 30,
                     tzinfo=timezone.utc,
@@ -250,6 +255,7 @@ def test_selects_appointment_by_option_number(appointment_service):
             },
             {
                 "appointment_id": 5,
+                "status": "pending",
                 "appointment_time_ist": datetime(
                     2027, 1, 8, 11, 30,
                     tzinfo=timezone.utc,
@@ -266,6 +272,9 @@ def test_selects_appointment_by_option_number(appointment_service):
     assert state["selected_appointment"]["appointment_id"] == 5
     assert state["step"] == "cancellation_confirmation"
     assert result["expected_input"] == "cancellation_confirmation"
+    assert "appointment request" in result["answer"].lower()
+    assert "withdraw this request" in result["answer"].lower()
+    assert "awaiting confirmation" in result["answer"].lower()
 
 
 def test_selects_appointment_by_reference_number(appointment_service):
@@ -273,6 +282,7 @@ def test_selects_appointment_by_reference_number(appointment_service):
         "appointments": [
             {
                 "appointment_id": 4,
+                "status": "confirmed",
                 "appointment_time_ist": datetime(
                     2027, 1, 7, 10, 30,
                     tzinfo=timezone.utc,
@@ -280,6 +290,7 @@ def test_selects_appointment_by_reference_number(appointment_service):
             },
             {
                 "appointment_id": 5,
+                "status": "confirmed",
                 "appointment_time_ist": datetime(
                     2027, 1, 8, 11, 30,
                     tzinfo=timezone.utc,
@@ -296,6 +307,8 @@ def test_selects_appointment_by_reference_number(appointment_service):
     # Note: "5" is also the second option number.
     assert state["selected_appointment"]["appointment_id"] == 5
     assert result["expected_input"] == "cancellation_confirmation"
+    assert "confirmed appointment" in result["answer"].lower()
+    assert "cancel this appointment" in result["answer"].lower()
 
 
 def test_rejects_invalid_appointment_selection(appointment_service):
@@ -360,6 +373,7 @@ def test_confirmed_cancellation_calls_database(
 
     selected = {
         "appointment_id": 4,
+        "status": "confirmed",
         "appointment_time_ist": datetime(
             2027, 1, 7, 10, 30,
             tzinfo=timezone.utc,
@@ -388,6 +402,46 @@ def test_confirmed_cancellation_calls_database(
     assert session_id not in appointment_service.sessions
     assert result["status"] == "completed"
     assert "successfully cancelled" in result["answer"].lower()
+
+
+def test_pending_request_is_withdrawn_with_correct_message(
+    appointment_service,
+):
+    session_id = "pending-withdrawal-test"
+
+    selected = {
+        "appointment_id": 10,
+        "status": "pending",
+        "appointment_time_ist": datetime(
+            2027, 1, 7, 10, 30,
+            tzinfo=timezone.utc,
+        ),
+    }
+
+    state = {
+        "patient_id": 3,
+        "selected_appointment": selected,
+    }
+
+    appointment_service.sessions[session_id] = state
+    appointment_service.appointment_service.cancel_appointment.return_value = True
+
+    result = appointment_service._confirm_cancellation(
+        session_id,
+        state,
+        "Yes",
+    )
+
+    appointment_service.appointment_service.cancel_appointment.assert_called_once_with(
+        appointment_id=10,
+        patient_id=3,
+    )
+
+    assert result["status"] == "completed"
+    assert "successfully withdrawn" in result["answer"].lower()
+    assert "not a confirmed appointment" in result["answer"].lower()
+    assert "successfully cancelled" not in result["answer"].lower()
+    assert session_id not in appointment_service.sessions
 
 
 def test_database_failure_does_not_claim_success(
