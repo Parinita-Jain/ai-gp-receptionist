@@ -1,4 +1,6 @@
+
 import pytest
+from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 from app.services.appointment_cancellation_service import (
@@ -13,6 +15,10 @@ def appointment_service():
         appointment_service=mock_service
     )
 
+
+# ---------------------------------------------------------
+# Cancellation intent and conversation start
+# ---------------------------------------------------------
 
 def test_detects_appointment_cancellation_intent():
     service = AppointmentCancellationService()
@@ -117,8 +123,10 @@ def test_rejects_empty_message():
     with pytest.raises(ValueError):
         service.process_message("test-session", "")
 
-from datetime import datetime, timezone
 
+# ---------------------------------------------------------
+# Patient identity verification
+# ---------------------------------------------------------
 
 def test_verifies_patient_using_name_and_mobile(appointment_service):
     appointment_service.appointment_service.find_patients_by_phone.return_value = [
@@ -161,7 +169,44 @@ def test_rejects_wrong_name_for_registered_mobile(appointment_service):
     assert "couldn't verify" in result["answer"].lower()
 
 
-def test_retrieves_only_verified_patients_appointments(appointment_service):
+def test_shared_mobile_verifies_only_matching_family_member(
+    appointment_service,
+):
+    appointment_service.appointment_service.find_patients_by_phone.return_value = [
+        {
+            "patient_id": "DRGP003",
+            "patient_name": "Alex Morgan",
+            "phone_number": "9876543210",
+        },
+        {
+            "patient_id": "DRGP004",
+            "patient_name": "Sarah Morgan",
+            "phone_number": "9876543210",
+        },
+    ]
+
+    state = {
+        "patient_name": "Sarah Morgan",
+        "patient_id": None,
+    }
+
+    result = appointment_service._verify_patient(
+        state,
+        "9876543210",
+    )
+
+    assert state["patient_id"] == 4
+    assert state["patient_name"] == "Sarah Morgan"
+    assert result["expected_input"] == "appointment_selection"
+
+
+# ---------------------------------------------------------
+# Retrieving eligible appointments
+# ---------------------------------------------------------
+
+def test_retrieves_only_verified_patients_appointments(
+    appointment_service,
+):
     appointment_service.appointment_service.find_patient_appointments.return_value = [
         {
             "appointment_id": 4,
@@ -193,7 +238,9 @@ def test_retrieves_only_verified_patients_appointments(appointment_service):
 
     result = appointment_service._load_patient_appointments(state)
 
-    appointment_service.appointment_service.find_patient_appointments.assert_called_once_with(3)
+    appointment_service.appointment_service.find_patient_appointments.assert_called_once_with(
+        3
+    )
 
     assert len(state["appointments"]) == 2
     assert state["step"] == "appointment_selection"
@@ -206,7 +253,9 @@ def test_retrieves_only_verified_patients_appointments(appointment_service):
     assert "withdraw or cancel" in result["answer"].lower()
 
 
-def test_excludes_completed_and_cancelled_appointments(appointment_service):
+def test_excludes_completed_and_cancelled_appointments(
+    appointment_service,
+):
     appointment_service.appointment_service.find_patient_appointments.return_value = [
         {
             "appointment_id": 4,
@@ -241,6 +290,11 @@ def test_excludes_completed_and_cancelled_appointments(appointment_service):
     assert state["appointments"] == []
     assert result["status"] == "completed"
     assert "couldn't find any upcoming" in result["answer"].lower()
+
+
+# ---------------------------------------------------------
+# Appointment selection by option number
+# ---------------------------------------------------------
 
 def test_selects_appointment_by_option_number(appointment_service):
     state = {
@@ -286,6 +340,10 @@ def test_selects_appointment_by_option_number(appointment_service):
         "Option 1",
         "number one",
         "the first one",
+        "I would like to cancel option one",
+        "Please select option 1",
+        "I want the first one",
+        "Please select the first appointment",
     ],
 )
 def test_selects_appointment_by_spoken_option_number(
@@ -314,6 +372,10 @@ def test_selects_appointment_by_spoken_option_number(
     assert result["expected_input"] == "cancellation_confirmation"
     assert "withdraw this request" in result["answer"].lower()
 
+
+# ---------------------------------------------------------
+# Appointment selection by date and time
+# ---------------------------------------------------------
 
 @pytest.mark.parametrize(
     "selection",
@@ -355,6 +417,86 @@ def test_selects_appointment_by_date_and_time_variations(
     assert "withdraw this request" in result["answer"].lower()
 
 
+# ---------------------------------------------------------
+# Date-only selection: ask caller to specify time
+# ---------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "5th January",
+        "5 January",
+        "5 January 2027",
+        "Tuesday 5th January",
+    ],
+)
+def test_date_only_selection_asks_for_appointment_time(
+    appointment_service,
+    selection,
+):
+    state = {
+        "appointments": [
+            {
+                "appointment_id": 55,
+                "status": "pending",
+                "appointment_time_ist": datetime(
+                    2027, 1, 5, 5, 0,
+                    tzinfo=timezone.utc,
+                ),
+            }
+        ]
+    }
+
+    result = appointment_service._select_appointment(
+        state,
+        selection,
+    )
+
+    assert state.get("selected_appointment") is None
+    assert result["expected_input"] == "appointment_selection"
+    assert "specify the appointment time" in result["answer"].lower()
+
+
+def test_date_only_selection_lists_multiple_appointment_times(
+    appointment_service,
+):
+    state = {
+        "appointments": [
+            {
+                "appointment_id": 55,
+                "status": "pending",
+                "appointment_time_ist": datetime(
+                    2027, 1, 5, 5, 0,
+                    tzinfo=timezone.utc,
+                ),
+            },
+            {
+                "appointment_id": 56,
+                "status": "confirmed",
+                "appointment_time_ist": datetime(
+                    2027, 1, 5, 9, 30,
+                    tzinfo=timezone.utc,
+                ),
+            },
+        ]
+    }
+
+    result = appointment_service._select_appointment(
+        state,
+        "5th January",
+    )
+
+    assert state.get("selected_appointment") is None
+    assert result["expected_input"] == "appointment_selection"
+    assert "10:30 AM" in result["answer"]
+    assert "03:00 PM" in result["answer"]
+    assert "specify the appointment time" in result["answer"].lower()
+
+
+# ---------------------------------------------------------
+# Reference number and invalid selection
+# ---------------------------------------------------------
+
 def test_selects_appointment_by_reference_number(appointment_service):
     state = {
         "appointments": [
@@ -382,7 +524,7 @@ def test_selects_appointment_by_reference_number(appointment_service):
         "5",
     )
 
-    # Note: "5" is also the second option number.
+    # "5" is also the second option number.
     assert state["selected_appointment"]["appointment_id"] == 5
     assert result["expected_input"] == "cancellation_confirmation"
     assert "confirmed appointment" in result["answer"].lower()
@@ -410,6 +552,10 @@ def test_rejects_invalid_appointment_selection(appointment_service):
     assert state.get("selected_appointment") is None
     assert result["expected_input"] == "appointment_selection"
 
+
+# ---------------------------------------------------------
+# Cancellation confirmation and database operations
+# ---------------------------------------------------------
 
 def test_declining_cancellation_does_not_call_database(
     appointment_service,
@@ -551,34 +697,3 @@ def test_database_failure_does_not_claim_success(
 
     assert result["status"] == "failed"
     assert "successfully cancelled" not in result["answer"].lower()
-
-def test_shared_mobile_verifies_only_matching_family_member(
-    appointment_service,
-):
-    appointment_service.appointment_service.find_patients_by_phone.return_value = [
-        {
-            "patient_id": "DRGP003",
-            "patient_name": "Alex Morgan",
-            "phone_number": "9876543210",
-        },
-        {
-            "patient_id": "DRGP004",
-            "patient_name": "Sarah Morgan",
-            "phone_number": "9876543210",
-        },
-    ]
-
-    state = {
-        "patient_name": "Sarah Morgan",
-        "patient_id": None,
-    }
-
-    result = appointment_service._verify_patient(
-        state,
-        "9876543210",
-    )
-
-    # Sarah's identity must be selected, not Alex's.
-    assert state["patient_id"] == 4
-    assert state["patient_name"] == "Sarah Morgan"
-    assert result["expected_input"] == "appointment_selection"

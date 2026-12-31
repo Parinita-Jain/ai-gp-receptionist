@@ -79,21 +79,12 @@ class AppointmentCancellationService:
 
     @staticmethod
     def _extract_option_number(message: str) -> int | None:
-        """Extract an appointment option number from typed or spoken input."""
+        """Extract an appointment option number from natural speech."""
 
         normalized = message.lower().strip()
         normalized = re.sub(r"[^a-z0-9\s]", " ", normalized)
         normalized = re.sub(r"\s+", " ", normalized).strip()
 
-        # Direct numeric selection: "1", "option 1", "number 1".
-        numeric_match = re.fullmatch(
-            r"(?:option|number|appointment)?\s*(\d+)",
-            normalized,
-        )
-        if numeric_match:
-            return int(numeric_match.group(1))
-
-        # Common spoken-number forms.
         word_numbers = {
             "one": 1,
             "first": 1,
@@ -117,20 +108,56 @@ class AppointmentCancellationService:
             "tenth": 10,
         }
 
-        spoken_match = re.fullmatch(
+        # Direct numeric selection: "1", "option 1", "number 1".
+        numeric_match = re.fullmatch(
+            r"(?:option|number|appointment)?\s*(\d+)",
+            normalized,
+        )
+
+        if numeric_match:
+            return int(numeric_match.group(1))
+
+        # Exact spoken selection: "one", "the first one", "option one".
+        spoken_pattern = (
             r"(?:the\s+)?(?:option\s+|number\s+)?"
             r"(one|first|two|second|three|third|four|fourth|"
             r"five|fifth|six|sixth|seven|seventh|eight|eighth|"
-            r"nine|ninth|ten|tenth)(?:\s+one)?",
-            normalized,
+            r"nine|ninth|ten|tenth)(?:\s+one)?"
+            
         )
+
+        spoken_match = re.fullmatch(spoken_pattern, normalized)
 
         if spoken_match:
             return word_numbers[spoken_match.group(1)]
 
+        # Natural sentences explicitly mentioning an option or number.
+        option_match = re.search(
+            r"\b(?:option|number)\s+"
+            r"(\d+|one|first|two|second|three|third|four|fourth|"
+            r"five|fifth|six|sixth|seven|seventh|eight|eighth|"
+            r"nine|ninth|ten|tenth)\b",
+            normalized,
+        )
+
+        if option_match:
+            value = option_match.group(1)
+            return int(value) if value.isdigit() else word_numbers[value]
+
+        # Natural phrases such as "I want the first one"
+        # or "Please select the second appointment".
+        ordinal_match = re.search(
+            r"\b(?:the\s+)?"
+            r"(first|second|third|fourth|fifth|sixth|seventh|"
+            r"eighth|ninth|tenth)"
+            r"\s+(?:one|appointment)\b",
+            normalized,
+        )
+
+        if ordinal_match:
+            return word_numbers[ordinal_match.group(1)]
+
         return None
-
-
 
     @staticmethod
     def _normalize_appointment_datetime(value: str) -> str:
@@ -389,7 +416,7 @@ class AppointmentCancellationService:
                 appointment_type = "Confirmed appointment"
 
             appointment_options.append(
-                f"{index}. {formatted_time} - {appointment_type} "
+                f"Option number {index}: {formatted_time} - {appointment_type} "
                 f"(Reference {appointment['appointment_id']})"
             )
 
@@ -399,8 +426,8 @@ class AppointmentCancellationService:
             f"I found the following upcoming appointment records "
             f"for {state['patient_name']}:\n\n"
             f"{options}\n\n"
-            "Which one would you like to withdraw or cancel? "
-            "Please tell me the option number.",
+            "Please tell me the option number of the appointment "
+            "you would like to withdraw or cancel.",
             "Eligible appointment records retrieved for verified patient.",
             "appointment_selection",
         )
@@ -416,15 +443,12 @@ class AppointmentCancellationService:
         appointments = state["appointments"]
         selected = None
 
-        # First, support numeric and spoken option numbers.
+        # 1. Support numeric and spoken option numbers.
         selected_number = self._extract_option_number(selection)
 
         if selected_number is not None:
-            # Interpret valid numbers as displayed option numbers first.
             if 1 <= selected_number <= len(appointments):
                 selected = appointments[selected_number - 1]
-
-            # Otherwise, try the appointment reference number.
             else:
                 selected = next(
                     (
@@ -435,7 +459,7 @@ class AppointmentCancellationService:
                     None,
                 )
 
-        # Match date/time input against the displayed appointment times.
+        # 2. Match complete date and time against displayed appointments.
         if selected is None:
             normalized_selection = (
                 self._normalize_appointment_datetime(selection)
@@ -458,7 +482,54 @@ class AppointmentCancellationService:
             if len(matches) == 1:
                 selected = matches[0]
 
-        # Preserve support for older 24-hour date formats.
+        # 3. Handle date-only input by asking for the missing time.
+        if selected is None:
+            normalized_selection = (
+                self._normalize_appointment_datetime(selection)
+            )
+
+            date_matches = []
+
+            for appointment in appointments:
+                formatted_time = self._format_appointment_time(
+                    appointment["appointment_time_ist"]
+                )
+
+                normalized_appointment = (
+                    self._normalize_appointment_datetime(formatted_time)
+                )
+
+                appointment_date = normalized_appointment.split(
+                    " at ",
+                    1,
+                )[0]
+
+                if (
+                    normalized_selection == appointment_date
+                    or appointment_date.startswith(normalized_selection + " ")
+                ):
+                    date_matches.append(appointment)
+
+            if date_matches:
+                available_times = [
+                    self._format_appointment_time(
+                        appointment["appointment_time_ist"]
+                    )
+                    for appointment in date_matches
+                ]
+
+                times_text = "; ".join(available_times)
+
+                return self._response(
+                    f"I found appointment records on the date you mentioned: "
+                    f"{times_text}. "
+                    "Could you please specify the appointment time "
+                    "so I can identify the correct one?",
+                    "Date identified but appointment time is missing.",
+                    "appointment_selection",
+                )
+
+        # 4. Preserve support for older 24-hour date formats.
         if selected is None:
             date_formats = [
                 "%d-%m-%Y %H:%M",
@@ -488,6 +559,7 @@ class AppointmentCancellationService:
                 if len(matches) == 1:
                     selected = matches[0]
 
+        # 5. Reject unrecognised or ambiguous selections.
         if selected is None:
             return self._response(
                 "I couldn't identify that appointment. "
@@ -497,6 +569,7 @@ class AppointmentCancellationService:
                 "appointment_selection",
             )
 
+        # 6. Ask for explicit confirmation before cancellation.
         state["selected_appointment"] = selected
         state["step"] = "cancellation_confirmation"
 
