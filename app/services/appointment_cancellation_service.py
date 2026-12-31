@@ -63,7 +63,7 @@ class AppointmentCancellationService:
             "sources": [],
             "expected_input": expected_input,
         }
-    
+
 
     @staticmethod
     def _format_appointment_time(value: datetime) -> str:
@@ -76,6 +76,136 @@ class AppointmentCancellationService:
         return value.astimezone(IST).strftime(
             "%A, %d %B %Y at %I:%M %p"
         )
+
+    @staticmethod
+    def _extract_option_number(message: str) -> int | None:
+        """Extract an appointment option number from typed or spoken input."""
+
+        normalized = message.lower().strip()
+        normalized = re.sub(r"[^a-z0-9\s]", " ", normalized)
+        normalized = re.sub(r"\s+", " ", normalized).strip()
+
+        # Direct numeric selection: "1", "option 1", "number 1".
+        numeric_match = re.fullmatch(
+            r"(?:option|number|appointment)?\s*(\d+)",
+            normalized,
+        )
+        if numeric_match:
+            return int(numeric_match.group(1))
+
+        # Common spoken-number forms.
+        word_numbers = {
+            "one": 1,
+            "first": 1,
+            "two": 2,
+            "second": 2,
+            "three": 3,
+            "third": 3,
+            "four": 4,
+            "fourth": 4,
+            "five": 5,
+            "fifth": 5,
+            "six": 6,
+            "sixth": 6,
+            "seven": 7,
+            "seventh": 7,
+            "eight": 8,
+            "eighth": 8,
+            "nine": 9,
+            "ninth": 9,
+            "ten": 10,
+            "tenth": 10,
+        }
+
+        spoken_match = re.fullmatch(
+            r"(?:the\s+)?(?:option\s+|number\s+)?"
+            r"(one|first|two|second|three|third|four|fourth|"
+            r"five|fifth|six|sixth|seven|seventh|eight|eighth|"
+            r"nine|ninth|ten|tenth)(?:\s+one)?",
+            normalized,
+        )
+
+        if spoken_match:
+            return word_numbers[spoken_match.group(1)]
+
+        return None
+
+
+
+    @staticmethod
+    def _normalize_appointment_datetime(value: str) -> str:
+        """Normalize common spoken date and time variations."""
+
+        normalized = value.lower().strip()
+
+        # Remove weekday names.
+        normalized = re.sub(
+            r"\b(monday|tuesday|wednesday|thursday|friday|"
+            r"saturday|sunday)\b",
+            " ",
+            normalized,
+        )
+
+        # Convert ordinal dates: 5th -> 5, 21st -> 21.
+        normalized = re.sub(
+            r"(?<=\d)(st|nd|rd|th)\b",
+            "",
+            normalized,
+        )
+
+        # Normalize dotted and spaced AM/PM before removing punctuation.
+        normalized = re.sub(
+            r"\ba\s*\.?\s*m\.?",
+            "am",
+            normalized,
+        )
+        normalized = re.sub(
+            r"\bp\s*\.?\s*m\.?",
+            "pm",
+            normalized,
+        )
+
+        # Remove punctuation and normalize whitespace.
+        normalized = re.sub(r"[^a-z0-9\s]", " ", normalized)
+        normalized = re.sub(r"\s+", " ", normalized).strip()
+
+        # Normalize leading zeros in day, month, and hour values.
+        normalized = re.sub(
+            r"\b0+(\d)\b",
+            r"\1",
+            normalized,
+        )
+
+        # Normalize numeric Indian date format: DD/MM/YYYY.
+        numeric_date_match = re.fullmatch(
+            r"(\d{1,2})\s+(\d{1,2})\s+(\d{4})\s+"
+            r"(\d{1,2})\s+(\d{2})\s+(am|pm)",
+            normalized,
+        )
+
+        if numeric_date_match:
+            day, month, year, hour, minute, period = (
+                numeric_date_match.groups()
+            )
+
+            try:
+                parsed_datetime = datetime.strptime(
+                    f"{day}/{month}/{year} {hour}:{minute} {period}",
+                    "%d/%m/%Y %I:%M %p",
+                )
+
+                normalized = (
+                    f"{parsed_datetime.day} "
+                    f"{parsed_datetime.strftime('%B').lower()} "
+                    f"{parsed_datetime.year} at "
+                    f"{parsed_datetime.strftime('%I').lstrip('0')} "
+                    f"{parsed_datetime.strftime('%M')} "
+                    f"{period}"
+                )
+
+            except ValueError:
+                return normalized
+        return normalized
 
     @staticmethod
     def _is_cancellation_intent(message: str) -> bool:
@@ -107,7 +237,7 @@ class AppointmentCancellationService:
             )
         )
 
-    
+
     def _start_cancellation(self, session_id: str) -> dict:
         """Start a new appointment cancellation conversation."""
 
@@ -286,15 +416,15 @@ class AppointmentCancellationService:
         appointments = state["appointments"]
         selected = None
 
-        # First, support selection by displayed option number.
-        if re.fullmatch(r"\d+", selection):
-            selected_number = int(selection)
+        # First, support numeric and spoken option numbers.
+        selected_number = self._extract_option_number(selection)
 
-            # First, interpret the number as the displayed option number.
+        if selected_number is not None:
+            # Interpret valid numbers as displayed option numbers first.
             if 1 <= selected_number <= len(appointments):
                 selected = appointments[selected_number - 1]
 
-            # If it is not a valid option number, try the appointment reference.
+            # Otherwise, try the appointment reference number.
             else:
                 selected = next(
                     (
@@ -304,14 +434,33 @@ class AppointmentCancellationService:
                     ),
                     None,
                 )
-        
-        # Otherwise, attempt exact date-and-time matching.
+
+        # Match date/time input against the displayed appointment times.
+        if selected is None:
+            normalized_selection = (
+                self._normalize_appointment_datetime(selection)
+            )
+
+            matches = []
+
+            for appointment in appointments:
+                formatted_time = self._format_appointment_time(
+                    appointment["appointment_time_ist"]
+                )
+
+                normalized_appointment = (
+                    self._normalize_appointment_datetime(formatted_time)
+                )
+
+                if normalized_selection == normalized_appointment:
+                    matches.append(appointment)
+
+            if len(matches) == 1:
+                selected = matches[0]
+
+        # Preserve support for older 24-hour date formats.
         if selected is None:
             date_formats = [
-                "%d %B %Y at %I:%M %p",
-                "%d %B %Y %I:%M %p",
-                "%d %b %Y at %I:%M %p",
-                "%d %b %Y %I:%M %p",
                 "%d-%m-%Y %H:%M",
                 "%Y-%m-%d %H:%M",
             ]
@@ -375,7 +524,6 @@ class AppointmentCancellationService:
             "Appointment selected; explicit withdrawal or cancellation confirmation required.",
             "cancellation_confirmation",
         )
-
     def _confirm_cancellation(
         self,
         session_id: str,

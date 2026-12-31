@@ -277,6 +277,84 @@ def test_selects_appointment_by_option_number(appointment_service):
     assert "awaiting confirmation" in result["answer"].lower()
 
 
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "one",
+        "One",
+        "option one",
+        "Option 1",
+        "number one",
+        "the first one",
+    ],
+)
+def test_selects_appointment_by_spoken_option_number(
+    appointment_service,
+    selection,
+):
+    state = {
+        "appointments": [
+            {
+                "appointment_id": 55,
+                "status": "pending",
+                "appointment_time_ist": datetime(
+                    2027, 1, 5, 10, 30,
+                    tzinfo=timezone.utc,
+                ),
+            }
+        ]
+    }
+
+    result = appointment_service._select_appointment(
+        state,
+        selection,
+    )
+
+    assert state["selected_appointment"]["appointment_id"] == 55
+    assert result["expected_input"] == "cancellation_confirmation"
+    assert "withdraw this request" in result["answer"].lower()
+
+
+@pytest.mark.parametrize(
+    "selection",
+    [
+        "Tuesday, 05 January 2027 at 10:30 AM",
+        "Tuesday 5th January 2027 at 10:30 a.m.",
+        "5th January 2027 at 10:30 AM",
+        "5 January 2027 at 10:30 AM",
+        "05/01/2027 10:30 AM",
+        "05-01-2027 10:30",
+        "2027-01-05 10:30",
+    ],
+)
+def test_selects_appointment_by_date_and_time_variations(
+    appointment_service,
+    selection,
+):
+    state = {
+        "appointments": [
+            {
+                "appointment_id": 55,
+                "status": "pending",
+                # 05:00 UTC = 10:30 AM IST
+                "appointment_time_ist": datetime(
+                    2027, 1, 5, 5, 0,
+                    tzinfo=timezone.utc,
+                ),
+            }
+        ]
+    }
+
+    result = appointment_service._select_appointment(
+        state,
+        selection,
+    )
+
+    assert state["selected_appointment"]["appointment_id"] == 55
+    assert result["expected_input"] == "cancellation_confirmation"
+    assert "withdraw this request" in result["answer"].lower()
+
+
 def test_selects_appointment_by_reference_number(appointment_service):
     state = {
         "appointments": [
