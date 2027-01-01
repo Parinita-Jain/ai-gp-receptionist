@@ -22,6 +22,7 @@ from app.services.appointment_cancellation_service import (
 from app.services.appointment_service import AppointmentService
 
 from app.services.patient_identity import (
+    clean_patient_name,
     normalize_indian_phone,
     normalize_patient_name,
 )
@@ -229,6 +230,10 @@ class ConversationService:
                 self._extract_patient_name(message) or message.strip()
             )
 
+            patient_name = clean_patient_name(
+                patient_name.rstrip(".,!?;:")
+            )
+
             if not re.fullmatch(
                 r"[A-Za-z][A-Za-z'’-]*"
                 r"(?:\s+[A-Za-z][A-Za-z'’-]*){1,3}",
@@ -260,7 +265,10 @@ class ConversationService:
 
         if state["step"] == "collect_phone":
             try:
-                phone_number = normalize_indian_phone(message)
+                extracted_phone = (
+                    AppointmentCancellationService._extract_phone_number(message)
+                )
+                phone_number = normalize_indian_phone(extracted_phone)
             except ValueError:
                 return {
                     "answer": (

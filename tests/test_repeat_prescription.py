@@ -187,3 +187,50 @@ def test_repeat_prescription_does_not_create_patient(service):
     )
 
     service.appointment_service.create_request.assert_not_called()
+
+def test_repeat_prescription_accepts_name_with_trailing_punctuation(service):
+    service._process_repeat_prescription(
+        "test-009", "I need a repeat prescription"
+    )
+
+    service._process_repeat_prescription(
+        "test-009", "Voice Test Patient."
+    )
+
+    result = service._process_repeat_prescription(
+        "test-009", "9890890890"
+    )
+
+    assert result["status"] == "collecting_repeat_prescription"
+    assert "verified" in result["answer"].lower()
+
+
+@pytest.mark.parametrize(
+    "phone_input",
+    [
+        "My mobile number is 9890 890 890.",
+        "my mobile number is 9890890890.",
+        "My registered number is 9890890890",
+    ],
+)
+def test_repeat_prescription_extracts_phone_from_sentence(
+    service, phone_input
+):
+    service._process_repeat_prescription(
+        "test-010", "I need a repeat prescription"
+    )
+
+    service._process_repeat_prescription(
+        "test-010", "Voice Test Patient"
+    )
+
+    result = service._process_repeat_prescription(
+        "test-010", phone_input
+    )
+
+    assert result["status"] == "collecting_repeat_prescription"
+    assert "verified" in result["answer"].lower()
+
+    service.appointment_service.find_patients_by_phone.assert_called_once_with(
+        "9890890890"
+    )

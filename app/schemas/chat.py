@@ -41,6 +41,7 @@ class ChatResponse(BaseModel):
         "collecting_repeat_prescription",
         "collecting_cancellation",
         "verification_required",
+        "verification_failed",
         "failed",
     ]
 
