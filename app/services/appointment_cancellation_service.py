@@ -1,3 +1,4 @@
+
 import re
 from datetime import datetime, timezone
 from threading import Lock
@@ -64,7 +65,6 @@ class AppointmentCancellationService:
             "expected_input": expected_input,
         }
 
-
     @staticmethod
     def _format_appointment_time(value: datetime) -> str:
         """Format appointment time in Indian Standard Time."""
@@ -83,7 +83,7 @@ class AppointmentCancellationService:
 
         normalized = message.lower().strip()
         normalized = re.sub(r"[^a-z0-9\s]", " ", normalized)
-        normalized = re.sub(r"\s+", " ", normalized).strip()
+        normalized = " ".join(normalized.split())
 
         word_numbers = {
             "one": 1,
@@ -123,7 +123,6 @@ class AppointmentCancellationService:
             r"(one|first|two|second|three|third|four|fourth|"
             r"five|fifth|six|sixth|seven|seventh|eight|eighth|"
             r"nine|ninth|ten|tenth)(?:\s+one)?"
-            
         )
 
         spoken_match = re.fullmatch(spoken_pattern, normalized)
@@ -144,8 +143,7 @@ class AppointmentCancellationService:
             value = option_match.group(1)
             return int(value) if value.isdigit() else word_numbers[value]
 
-        # Natural phrases such as "I want the first one"
-        # or "Please select the second appointment".
+        # Natural phrases such as "I want the first one".
         ordinal_match = re.search(
             r"\b(?:the\s+)?"
             r"(first|second|third|fourth|fifth|sixth|seventh|"
@@ -164,7 +162,8 @@ class AppointmentCancellationService:
         """Normalize common spoken date and time variations."""
 
         normalized = value.lower().strip()
-        # Remove common conversational prefixes before parsing the date/time.
+
+        # Remove common conversational prefixes.
         normalized = re.sub(
             r"^(?:(?:i would like to|i want to|i'd like to|"
             r"please|can you|could you)\s+)?"
@@ -204,7 +203,7 @@ class AppointmentCancellationService:
             normalized,
         )
 
-        # Normalize dotted and spaced AM/PM before removing punctuation.
+        # Normalize dotted and spaced AM/PM.
         normalized = re.sub(
             r"\ba\s*\.?\s*m\.?",
             "am",
@@ -220,7 +219,7 @@ class AppointmentCancellationService:
         normalized = re.sub(r"[^a-z0-9\s]", " ", normalized)
         normalized = re.sub(r"\s+", " ", normalized).strip()
 
-        # Normalize leading zeros in day, month, and hour values.
+        # Normalize leading zeros.
         normalized = re.sub(
             r"\b0+(\d)\b",
             r"\1",
@@ -241,7 +240,8 @@ class AppointmentCancellationService:
 
             try:
                 parsed_datetime = datetime.strptime(
-                    f"{day}/{month}/{year} {hour}:{minute} {period}",
+                    f"{day}/{month}/{year} "
+                    f"{hour}:{minute} {period}",
                     "%d/%m/%Y %I:%M %p",
                 )
 
@@ -256,6 +256,7 @@ class AppointmentCancellationService:
 
             except ValueError:
                 return normalized
+
         return normalized
 
     @staticmethod
@@ -319,7 +320,6 @@ class AppointmentCancellationService:
             )
         )
 
-
     def _start_cancellation(self, session_id: str) -> dict:
         """Start a new appointment cancellation conversation."""
 
@@ -382,7 +382,6 @@ class AppointmentCancellationService:
             )
 
         if len(exact_matches) > 1:
-            # Duplicate exact identities should never be silently selected.
             return self._response(
                 "I found multiple records matching those details. "
                 "Please contact the practice team for assistance.",
@@ -392,9 +391,18 @@ class AppointmentCancellationService:
 
         patient = exact_matches[0]
 
-        state["patient_id"] = int(
-            patient["patient_id"][4:]
-        )
+        # Patient ID format is DRGP followed by digits.
+        patient_id = str(patient["patient_id"]).strip().upper()
+
+        if not re.fullmatch(r"DRGP\d+", patient_id):
+            return self._response(
+                "I couldn't verify your patient record. "
+                "Please contact the practice team for assistance.",
+                "Invalid patient ID format in patient record.",
+                status="verification_required",
+            )
+
+        state["patient_id"] = int(patient_id[4:])
         state["patient_name"] = patient["patient_name"]
         state["phone_number"] = phone_number
 
@@ -422,7 +430,6 @@ class AppointmentCancellationService:
         )
 
         now = datetime.now(IST)
-
         eligible_appointments = []
 
         for appointment in appointments:
@@ -467,12 +474,15 @@ class AppointmentCancellationService:
             )
 
             if appointment["status"] == "pending":
-                appointment_type = "Pending request - awaiting practice confirmation"
+                appointment_type = (
+                    "Pending request - awaiting practice confirmation"
+                )
             else:
                 appointment_type = "Confirmed appointment"
 
             appointment_options.append(
-                f"Option number {index}: {formatted_time} - {appointment_type} "
+                f"Option number {index}: {formatted_time} - "
+                f"{appointment_type} "
                 f"(Reference {appointment['appointment_id']})"
             )
 
@@ -499,8 +509,7 @@ class AppointmentCancellationService:
         appointments = state["appointments"]
         selected = None
 
-        # If the caller previously supplied a date without a time,
-        # combine that stored date with the newly supplied time.
+        # Combine a previously supplied date with a time-only response.
         pending_date = state.get("pending_appointment_date")
 
         if pending_date and self._is_time_only_input(selection):
@@ -522,7 +531,7 @@ class AppointmentCancellationService:
                     None,
                 )
 
-        # 2. Match complete date and time against displayed appointments.
+        # 2. Match complete date and time.
         if selected is None:
             normalized_selection = (
                 self._normalize_appointment_datetime(selection)
@@ -546,7 +555,6 @@ class AppointmentCancellationService:
                 selected = matches[0]
 
         # 2b. Match date and time when the caller omits the year.
-        # The appointment must match uniquely.
         if selected is None:
             normalized_selection = (
                 self._normalize_appointment_datetime(selection)
@@ -614,7 +622,9 @@ class AppointmentCancellationService:
 
                 if (
                     normalized_selection == appointment_date
-                    or appointment_date.startswith(normalized_selection + " ")
+                    or appointment_date.startswith(
+                        normalized_selection + " "
+                    )
                 ):
                     date_matches.append(appointment)
 
@@ -624,7 +634,7 @@ class AppointmentCancellationService:
                     for appointment in date_matches
                 }
 
-                # Do not guess when the same date occurs in multiple years.
+                # Do not guess if the same date occurs in multiple years.
                 if len(matching_dates) > 1:
                     return self._response(
                         "I found appointments on that date in multiple years. "
@@ -633,7 +643,6 @@ class AppointmentCancellationService:
                         "appointment_selection",
                     )
 
-                # Remember the identified date for the caller's next response.
                 state["pending_appointment_date"] = (
                     self._normalize_appointment_datetime(
                         self._format_appointment_time(
@@ -725,45 +734,85 @@ class AppointmentCancellationService:
 
         return self._response(
             confirmation_message,
-            "Appointment selected; explicit withdrawal or cancellation confirmation required.",
+            "Appointment selected; explicit withdrawal or cancellation "
+            "confirmation required.",
             "cancellation_confirmation",
         )
+
     def _confirm_cancellation(
         self,
         session_id: str,
         state: dict,
         message: str,
     ) -> dict:
-        """Cancel the selected appointment only after explicit confirmation."""
+        """Cancel only after an unambiguous affirmative confirmation."""
 
         normalized = message.lower().strip()
-        normalized = re.sub(r"[^a-z0-9\s]", " ", normalized)
+
+        # Normalize contractions before removing punctuation.
+        normalized = re.sub(
+            r"\bdon['’]?t\b",
+            "dont",
+            normalized,
+        )
+
+        normalized = re.sub(
+            r"\bcan['’]?t\b",
+            "cannot",
+            normalized,
+        )
+
+        normalized = re.sub(
+            r"[^a-z0-9\s]",
+            " ",
+            normalized,
+        )
+
         normalized = " ".join(normalized.split())
 
-        affirmative = {
-            "yes",
-            "yes please",
-            "yes cancel it",
-            "please cancel it",
-            "cancel it",
-            "confirm",
-            "confirmed",
-            "go ahead",
-            "please proceed",
-        }
+        # Explicit negative responses.
+        negative_patterns = [
+            r"^\s*no\b",
+            r"\b(?:i\s+)?(?:do\s+not|dont)\s+want\s+to\s+"
+            r"(?:cancel|withdraw)\b",
+            r"\b(?:do\s+not|dont)\s+(?:cancel|withdraw)\b",
+            r"\bkeep\s+(?:it|the appointment|my appointment)\b",
+            r"\bleave\s+(?:it|the appointment)\s+as\s+it\s+is\b",
+            r"\bnot\s+interested\s+in\s+"
+            r"(?:cancelling|canceling|withdrawing)\b",
+        ]
 
-        negative = {
-            "no",
-            "no thanks",
-            "no thank you",
-            "do not cancel",
-            "dont cancel",
-            "don't cancel",
-            "keep it",
-            "keep the appointment",
-        }
+        # Explicit affirmative responses.
+        affirmative_patterns = [
+            r"^(?:yes|yes please|confirm|confirmed)$",
+            r"\b(?:go ahead|please proceed)\b",
+            r"\b(?:please\s+)?(?:cancel|withdraw)\s+"
+            r"(?:it|this|the appointment|my appointment|my request)\b",
+            r"\b(?:i\s+)?(?:want to|would like to|need to)\s+"
+            r"(?:cancel|withdraw)\b",
+        ]
 
-        if normalized in negative:
+        is_negative = any(
+            re.search(pattern, normalized)
+            for pattern in negative_patterns
+        )
+
+        is_affirmative = any(
+            re.search(pattern, normalized)
+            for pattern in affirmative_patterns
+        )
+
+        # Conflicting responses must never trigger database changes.
+        if is_negative and is_affirmative:
+            return self._response(
+                "I'm not sure whether you want to cancel. "
+                "Please say clearly yes or no.",
+                "Conflicting cancellation confirmation detected.",
+                "cancellation_confirmation",
+            )
+
+        # Caller explicitly declines cancellation.
+        if is_negative:
             self.sessions.pop(session_id, None)
 
             return self._response(
@@ -773,7 +822,8 @@ class AppointmentCancellationService:
                 status="completed",
             )
 
-        if normalized not in affirmative:
+        # Unclear responses must not trigger cancellation.
+        if not is_affirmative:
             return self._response(
                 "Please confirm whether you want to cancel this "
                 "appointment. You can say yes or no.",
@@ -830,13 +880,16 @@ class AppointmentCancellationService:
                 f"(reference {selected['appointment_id']}) has been "
                 "successfully withdrawn. It was not a confirmed appointment."
             )
+
             reason = "Pending appointment request successfully withdrawn."
+
         else:
             success_message = (
                 f"Your confirmed appointment scheduled for {formatted_time} "
                 f"(reference {selected['appointment_id']}) has been "
                 "successfully cancelled."
             )
+
             reason = "Confirmed appointment successfully cancelled."
 
         return self._response(
@@ -866,7 +919,7 @@ class AppointmentCancellationService:
         with session_lock:
             state = self.sessions.get(session_id)
 
-            # Start a cancellation workflow only for explicit intent.
+            # Start only for explicit cancellation intent.
             if state is None:
                 if not self._is_cancellation_intent(message):
                     return None
@@ -917,7 +970,7 @@ class AppointmentCancellationService:
                     "mobile_number",
                 )
 
-            # Step 2: Verify the name and registered mobile number.
+            # Step 2: Verify name and registered mobile number.
             if step == "collect_mobile":
                 verification = self._verify_patient(
                     state,
@@ -935,7 +988,7 @@ class AppointmentCancellationService:
 
                 return result
 
-            # Step 4: Select the appointment to cancel.
+            # Step 4: Select the appointment.
             if step == "appointment_selection":
                 return self._select_appointment(
                     state,
