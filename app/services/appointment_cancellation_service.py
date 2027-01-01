@@ -307,6 +307,22 @@ class AppointmentCancellationService:
         )
 
     @staticmethod
+    def _clean_full_name_input(value: str) -> str:
+        """Remove a common spoken introduction before validating a full name."""
+
+        name = value.strip()
+
+        # Speech often includes the introduction as part of the answer.
+        name = re.sub(
+            r"^(?:my\s+name\s+is|this\s+is|i\s+am|i'm)\s+",
+            "",
+            name,
+            flags=re.IGNORECASE,
+        )
+
+        return " ".join(name.split()).strip(" .,!?:;")
+
+    @staticmethod
     def _is_valid_full_name(value: str) -> bool:
         """Validate a patient's full name."""
 
@@ -770,9 +786,11 @@ class AppointmentCancellationService:
 
         normalized = " ".join(normalized.split())
 
-        # Explicit negative responses.
+        # Explicit negative responses. Keep the patterns broad enough for
+        # natural speech, but give clear negation priority over phrases such
+        # as "want to cancel" that may occur inside a negative sentence.
         negative_patterns = [
-            r"^\s*no\b",
+            r"^no\b",
             r"\b(?:i\s+)?(?:do\s+not|dont)\s+want\s+to\s+"
             r"(?:cancel|withdraw)\b",
             r"\b(?:do\s+not|dont)\s+(?:cancel|withdraw)\b",
@@ -782,7 +800,6 @@ class AppointmentCancellationService:
             r"(?:cancelling|canceling|withdrawing)\b",
         ]
 
-        # Explicit affirmative responses.
         affirmative_patterns = [
             r"^(?:yes|yes please|confirm|confirmed)$",
             r"\b(?:go ahead|please proceed)\b",
@@ -802,8 +819,17 @@ class AppointmentCancellationService:
             for pattern in affirmative_patterns
         )
 
-        # Conflicting responses must never trigger database changes.
-        if is_negative and is_affirmative:
+        # A caller may correct an initial refusal: "No, actually cancel it".
+        # Such mixed intent must be clarified rather than acted upon.
+        explicit_correction = bool(
+            re.search(
+                r"^no\b.*\b(?:actually|but|however)\b.*"
+                r"\b(?:cancel|withdraw)\b",
+                normalized,
+            )
+        )
+
+        if is_negative and is_affirmative and explicit_correction:
             return self._response(
                 "I'm not sure whether you want to cancel. "
                 "Please say clearly yes or no.",
@@ -811,7 +837,9 @@ class AppointmentCancellationService:
                 "cancellation_confirmation",
             )
 
-        # Caller explicitly declines cancellation.
+        # Negated requests such as "no, I don't want to cancel" must be
+        # treated as a refusal, not as an affirmative because they contain
+        # the words "want to cancel".
         if is_negative:
             self.sessions.pop(session_id, None)
 
@@ -820,6 +848,15 @@ class AppointmentCancellationService:
                 "Is there anything else I can help you with?",
                 "Caller declined appointment cancellation.",
                 status="completed",
+            )
+
+        # Unclear responses must not trigger cancellation.
+        if not is_affirmative:
+            return self._response(
+                "Please confirm whether you want to cancel this "
+                "appointment. You can say yes or no.",
+                "Explicit cancellation confirmation required.",
+                "cancellation_confirmation",
             )
 
         # Unclear responses must not trigger cancellation.
@@ -951,7 +988,9 @@ class AppointmentCancellationService:
 
             # Step 1: Collect the patient's full name.
             if step == "collect_name":
-                if not self._is_valid_full_name(message):
+                patient_name = self._clean_full_name_input(message)
+
+                if not self._is_valid_full_name(patient_name):
                     return self._response(
                         "Please provide your full name as registered "
                         "with the practice.",
@@ -959,7 +998,7 @@ class AppointmentCancellationService:
                         "full_name",
                     )
 
-                state["patient_name"] = message.strip()
+                state["patient_name"] = patient_name
                 state["step"] = "collect_mobile"
 
                 return self._response(
