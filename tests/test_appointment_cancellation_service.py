@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 from app.services.appointment_cancellation_service import (
     AppointmentCancellationService,
 )
-
+from app.services.patient_identity import normalize_indian_phone
 
 @pytest.fixture
 def appointment_service():
@@ -146,6 +146,68 @@ def test_verifies_patient_using_name_and_mobile(appointment_service):
 
     assert state["patient_id"] == 3
     assert state["phone_number"] == "9876543210"
+    assert result["expected_input"] == "appointment_selection"
+
+
+@pytest.mark.parametrize(
+    "phone_input",
+    [
+        "9890890890",
+        "9890 890890",
+        "My mobile number is 9890 890890",
+        "+91 9890 890890",
+        "91-9890890890",
+        "09890890890",
+    ],
+)
+def test_extracts_phone_number_from_natural_language(
+    appointment_service,
+    phone_input,
+):
+    extracted = appointment_service._extract_phone_number(phone_input)
+
+    assert normalize_indian_phone(extracted) == "9890890890"
+
+
+@pytest.mark.parametrize(
+    "phone_input",
+    [
+        "My number is 1234567890",
+        "My numbers are 9890890890 and 9876543210",
+        "I don't know my number",
+    ],
+)
+def test_rejects_invalid_or_ambiguous_phone_input(
+    appointment_service,
+    phone_input,
+):
+    with pytest.raises(ValueError):
+        appointment_service._extract_phone_number(phone_input)
+
+
+def test_verifies_patient_with_phone_number_in_natural_sentence(
+    appointment_service,
+):
+    appointment_service.appointment_service.find_patients_by_phone.return_value = [
+        {
+            "patient_id": "DRGP003",
+            "patient_name": "Alex Morgan",
+            "phone_number": "9890890890",
+        }
+    ]
+
+    state = {
+        "patient_name": "Alex Morgan",
+        "patient_id": None,
+    }
+
+    result = appointment_service._verify_patient(
+        state,
+        "My mobile number is 9890 890890",
+    )
+
+    assert state["patient_id"] == 3
+    assert state["phone_number"] == "9890890890"
     assert result["expected_input"] == "appointment_selection"
 
 

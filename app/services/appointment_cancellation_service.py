@@ -357,6 +357,27 @@ class AppointmentCancellationService:
             "full_name",
         )
 
+    @staticmethod
+    def _extract_phone_number(value: str) -> str:
+        """Extract one Indian mobile number from natural speech."""
+
+        if not isinstance(value, str):
+            raise ValueError("Mobile number must be provided as text.")
+
+        pattern = (
+            r"(?<!\d)"
+            r"(?:(?:\+?91|0)[\s-]?)?"
+            r"[6-9](?:[\s-]?\d){9}"
+            r"(?!\d)"
+        )
+
+        matches = re.findall(pattern, value)
+
+        if len(matches) != 1:
+            raise ValueError("Please provide exactly one mobile number.")
+
+        return matches[0]
+
     def _verify_patient(
         self,
         state: dict,
@@ -365,7 +386,8 @@ class AppointmentCancellationService:
         """Verify a patient using both full name and registered mobile."""
 
         try:
-            phone_number = normalize_indian_phone(phone_input)
+            extracted_phone = self._extract_phone_number(phone_input)
+            phone_number = normalize_indian_phone(extracted_phone)
             normalized_name = normalize_patient_name(
                 state["patient_name"]
             )
