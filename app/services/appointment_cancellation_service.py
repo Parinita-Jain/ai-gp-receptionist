@@ -164,6 +164,30 @@ class AppointmentCancellationService:
         """Normalize common spoken date and time variations."""
 
         normalized = value.lower().strip()
+        # Remove common conversational prefixes before parsing the date/time.
+        normalized = re.sub(
+            r"^(?:(?:i would like to|i want to|i'd like to|"
+            r"please|can you|could you)\s+)?"
+            r"(?:cancel|withdraw)\s+"
+            r"(?:(?:my|the)\s+)?"
+            r"(?:appointment|booking)\s+"
+            r"(?:on\s+)?",
+            "",
+            normalized,
+        )
+
+        normalized = re.sub(
+            r"^(?:i would like to|i want to|i'd like to)\s+"
+            r"(?:cancel|withdraw)\s+",
+            "",
+            normalized,
+        )
+
+        normalized = re.sub(
+            r"^(?:please\s+)?(?:cancel|withdraw)\s+",
+            "",
+            normalized,
+        )
 
         # Remove weekday names.
         normalized = re.sub(
@@ -235,6 +259,37 @@ class AppointmentCancellationService:
         return normalized
 
     @staticmethod
+    def _is_time_only_input(message: str) -> bool:
+        """Check whether the caller supplied only an appointment time."""
+
+        normalized = message.lower().strip()
+
+        normalized = re.sub(
+            r"\ba\s*\.?\s*m\.?",
+            "am",
+            normalized,
+        )
+        normalized = re.sub(
+            r"\bp\s*\.?\s*m\.?",
+            "pm",
+            normalized,
+        )
+
+        normalized = re.sub(r"[^a-z0-9\s:]", " ", normalized)
+        normalized = " ".join(normalized.split())
+
+        return bool(
+            re.fullmatch(
+                r"(?:at\s+)?"
+                r"(?:0?[1-9]|1[0-2])"
+                r"(?::|\s)\d{2}\s*(?:am|pm)?"
+                r"|(?:at\s+)?"
+                r"(?:0?[1-9]|1[0-2])\s*(?:am|pm)",
+                normalized,
+            )
+        )
+
+    @staticmethod
     def _is_cancellation_intent(message: str) -> bool:
         """Detect an explicit request to cancel an existing appointment."""
 
@@ -275,6 +330,7 @@ class AppointmentCancellationService:
             "patient_id": None,
             "appointments": [],
             "selected_appointment": None,
+            "pending_appointment_date": None,
         }
 
         return self._response(
@@ -443,6 +499,13 @@ class AppointmentCancellationService:
         appointments = state["appointments"]
         selected = None
 
+        # If the caller previously supplied a date without a time,
+        # combine that stored date with the newly supplied time.
+        pending_date = state.get("pending_appointment_date")
+
+        if pending_date and self._is_time_only_input(selection):
+            selection = f"{pending_date} at {selection}"
+
         # 1. Support numeric and spoken option numbers.
         selected_number = self._extract_option_number(selection)
 
@@ -482,6 +545,51 @@ class AppointmentCancellationService:
             if len(matches) == 1:
                 selected = matches[0]
 
+        # 2b. Match date and time when the caller omits the year.
+        # The appointment must match uniquely.
+        if selected is None:
+            normalized_selection = (
+                self._normalize_appointment_datetime(selection)
+            )
+
+            selection_parts = [
+                part
+                for part in normalized_selection.split()
+                if part != "at"
+            ]
+
+            year_optional_matches = []
+
+            for appointment in appointments:
+                formatted_time = self._format_appointment_time(
+                    appointment["appointment_time_ist"]
+                )
+
+                normalized_appointment = (
+                    self._normalize_appointment_datetime(formatted_time)
+                )
+
+                appointment_parts = [
+                    part
+                    for part in normalized_appointment.split()
+                    if part != "at"
+                ]
+
+                appointment_without_year = [
+                    part
+                    for part in appointment_parts
+                    if not re.fullmatch(r"\d{4}", part)
+                ]
+
+                if (
+                    selection_parts == appointment_parts
+                    or selection_parts == appointment_without_year
+                ):
+                    year_optional_matches.append(appointment)
+
+            if len(year_optional_matches) == 1:
+                selected = year_optional_matches[0]
+
         # 3. Handle date-only input by asking for the missing time.
         if selected is None:
             normalized_selection = (
@@ -511,6 +619,29 @@ class AppointmentCancellationService:
                     date_matches.append(appointment)
 
             if date_matches:
+                matching_dates = {
+                    appointment["appointment_time_ist"].date()
+                    for appointment in date_matches
+                }
+
+                # Do not guess when the same date occurs in multiple years.
+                if len(matching_dates) > 1:
+                    return self._response(
+                        "I found appointments on that date in multiple years. "
+                        "Please provide the complete date, including the year.",
+                        "Date selection is ambiguous across multiple years.",
+                        "appointment_selection",
+                    )
+
+                # Remember the identified date for the caller's next response.
+                state["pending_appointment_date"] = (
+                    self._normalize_appointment_datetime(
+                        self._format_appointment_time(
+                            date_matches[0]["appointment_time_ist"]
+                        )
+                    ).split(" at ", 1)[0]
+                )
+
                 available_times = [
                     self._format_appointment_time(
                         appointment["appointment_time_ist"]

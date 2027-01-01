@@ -387,6 +387,11 @@ def test_selects_appointment_by_spoken_option_number(
         "05/01/2027 10:30 AM",
         "05-01-2027 10:30",
         "2027-01-05 10:30",
+        "I would like to cancel 5th January 2027 at 10:30 AM",
+        "Cancel 5th January 2027 at 10:30 AM",
+        "Please cancel my appointment on 5th January 2027 at 10:30 AM",
+        "5th January 10:30 a.m.",
+        "Tuesday 5th January 10:30 a.m.",
     ],
 )
 def test_selects_appointment_by_date_and_time_variations(
@@ -492,6 +497,80 @@ def test_date_only_selection_lists_multiple_appointment_times(
     assert "03:00 PM" in result["answer"]
     assert "specify the appointment time" in result["answer"].lower()
 
+def test_date_only_then_time_selects_correct_appointment(
+    appointment_service,
+):
+    state = {
+        "appointments": [
+            {
+                "appointment_id": 55,
+                "status": "pending",
+                "appointment_time_ist": datetime(
+                    2027, 1, 5, 5, 0,
+                    tzinfo=timezone.utc,
+                ),
+            }
+        ],
+        "pending_appointment_date": None,
+        "selected_appointment": None,
+    }
+
+    # First turn: caller supplies only the date.
+    result = appointment_service._select_appointment(
+        state,
+        "5th January",
+    )
+
+    assert state["selected_appointment"] is None
+    assert state["pending_appointment_date"] == "5 january 2027"
+    assert result["expected_input"] == "appointment_selection"
+
+    # Second turn: caller supplies the missing time.
+    result = appointment_service._select_appointment(
+        state,
+        "10:30 a.m.",
+    )
+
+    assert state["selected_appointment"]["appointment_id"] == 55
+    assert result["expected_input"] == "cancellation_confirmation"
+    assert "withdraw this request" in result["answer"].lower()
+
+def test_date_only_selection_rejects_multiple_years(
+    appointment_service,
+):
+    state = {
+        "appointments": [
+            {
+                "appointment_id": 55,
+                "status": "pending",
+                "appointment_time_ist": datetime(
+                    2027, 1, 5, 5, 0,
+                    tzinfo=timezone.utc,
+                ),
+            },
+            {
+                "appointment_id": 75,
+                "status": "confirmed",
+                "appointment_time_ist": datetime(
+                    2028, 1, 5, 5, 0,
+                    tzinfo=timezone.utc,
+                ),
+            },
+        ],
+        "pending_appointment_date": None,
+        "selected_appointment": None,
+    }
+
+    result = appointment_service._select_appointment(
+        state,
+        "5th January",
+    )
+
+    assert state["selected_appointment"] is None
+    assert state["pending_appointment_date"] is None
+    assert result["expected_input"] == "appointment_selection"
+    assert "multiple years" in result["answer"].lower()
+    assert "complete date" in result["answer"].lower()
 
 # ---------------------------------------------------------
 # Reference number and invalid selection
