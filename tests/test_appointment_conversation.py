@@ -1005,6 +1005,58 @@ def test_existing_patient_lookup_with_shared_family_mobile():
     assert service.sessions["test-session"]["phone_number"] == "9000000000"
     assert service.sessions["test-session"]["step"] == "collect_datetime"
 
+
+def test_existing_patient_can_switch_to_family_member_sharing_mobile():
+    service, appointment_service = create_test_service()
+
+    appointment_service.find_patients_by_phone.return_value = [
+        {
+            "patient_id": "DRGP000001",
+            "patient_name": "Alex Morgan",
+            "phone_number": "9000000000",
+        }
+    ]
+
+    # Start booking and identify the existing patient by mobile.
+    service.process_message(
+        "test-session",
+        "I want to book an appointment",
+    )
+    service.process_message("test-session", "existing")
+
+    result = service.process_message(
+        "test-session",
+        "9000000000",
+    )
+
+    assert result is not None
+    assert service.sessions["test-session"]["step"] == (
+        "confirm_existing_patient"
+    )
+
+    # Caller clarifies that the appointment is for another family member.
+    result = service.process_message(
+        "test-session",
+        "No, the appointment is for a family member "
+        "who shares this mobile number.",
+    )
+
+    assert result is not None
+    assert "full name" in result["answer"].lower()
+    assert "mobile number" not in result["answer"].lower()
+
+    state = service.sessions["test-session"]
+
+    assert state["step"] == "collect_name"
+    assert state["patient_type"] == "new"
+    assert state["patient_id"] is None
+    assert state["patient_name"] is None
+    assert state["phone_number"] is None
+
+    # No patient record should be created at this stage.
+    appointment_service.create_request.assert_not_called()
+
+
 def test_existing_patient_id_is_passed_when_submitting_appointment():
     service, appointment_service = create_test_service()
 

@@ -629,6 +629,28 @@ class AppointmentConversationService:
 
             # Confirm the selected existing patient.
             if step == "confirm_existing_patient":
+                # Detect an explicit request to book for another family member.
+                family_member_request = re.search(
+                    r"\b(?:family member|my wife|my husband|my spouse|"
+                    r"my daughter|my son|my mother|my father|my parent|"
+                    r"my sister|my brother|on behalf of my)\b",
+                    lower_message,
+                )
+
+                if family_member_request:
+                    state["patient_id"] = None
+                    state["patient_name"] = None
+                    state["phone_number"] = None
+                    state["patient_type"] = "new"
+                    state["step"] = "collect_name"
+
+                    return self._response(
+                        "Certainly. The appointment will be for another family "
+                        "member. Please provide their full name.",
+                        "Caller requested an appointment for another family member.",
+                        "name",
+                    )
+
                 confirmation = self._classify_confirmation(message)
 
                 if confirmation == "yes":
