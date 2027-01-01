@@ -19,6 +19,12 @@ from app.services.appointment_cancellation_service import (
     AppointmentCancellationService,
 )
 
+from app.services.appointment_service import AppointmentService
+
+from app.services.patient_identity import (
+    normalize_indian_phone,
+    normalize_patient_name,
+)
 
 MAX_HISTORY_MESSAGES = 10
 logger = logging.getLogger(__name__)
@@ -33,6 +39,7 @@ class ConversationService:
         llm_service: LLMService | None = None,
         appointment_conversation_service: AppointmentConversationService | None = None,
         appointment_cancellation_service: AppointmentCancellationService | None = None,
+        appointment_service: AppointmentService | None = None,
     ):
         self.retrieval_service = (
             retrieval_service or RetrievalService()
@@ -47,6 +54,10 @@ class ConversationService:
         self.appointment_cancellation_service = (
             appointment_cancellation_service
             or AppointmentCancellationService()
+        )
+
+        self.appointment_service = (
+            appointment_service or AppointmentService()
         )
 
         # Conversation history, indexed by session ID.
@@ -153,7 +164,7 @@ class ConversationService:
         message: str,
         known_patient_name: str | None = None,
     ) -> dict | None:
-        """Handle repeat-prescription requests across conversation turns."""
+        """Handle demo repeat-prescription requests with patient verification."""
 
         state = self.repeat_prescription_sessions.get(session_id)
 
@@ -169,24 +180,21 @@ class ConversationService:
             state = {
                 "step": "collect_name",
                 "patient_name": known_patient_name,
+                "patient_id": None,
+                "phone_number": None,
                 "medication_name": None,
             }
-
             self.repeat_prescription_sessions[session_id] = state
 
             if known_patient_name:
-                state["step"] = "collect_medication"
-
+                state["step"] = "collect_phone"
                 answer = (
                     f"Thank you, {known_patient_name}. "
-                    "Which medication would you like to request "
-                    "a repeat prescription for?"
+                    "Could you provide your registered mobile number "
+                    "so I can verify your patient registration?"
                 )
             else:
-                answer = (
-                    "Certainly. Could you please provide "
-                    "your full name?"
-                )
+                answer = "Could you please provide your full registered name?"
 
             return {
                 "answer": answer,
@@ -197,14 +205,13 @@ class ConversationService:
                 "sources": [],
             }
 
-        lower_message = message.lower().strip()
+        lower_message = message.lower().strip().rstrip(".!?")
 
         if re.fullmatch(
             r"(cancel|cancel it|never mind|nevermind|stop)",
-            lower_message.rstrip(".!?"),
+            lower_message,
         ):
             self.repeat_prescription_sessions.pop(session_id, None)
-
             return {
                 "answer": (
                     "No problem. I have stopped this repeat-prescription "
@@ -228,7 +235,7 @@ class ConversationService:
                 patient_name,
             ):
                 return {
-                    "answer": "Could you please provide your full name?",
+                    "answer": "Could you please provide your full registered name?",
                     "grounded": True,
                     "answered": False,
                     "reason": "A valid full name is required.",
@@ -237,31 +244,89 @@ class ConversationService:
                 }
 
             state["patient_name"] = patient_name
-            state["step"] = "collect_medication"
+            state["step"] = "collect_phone"
 
             return {
                 "answer": (
                     f"Thank you, {patient_name}. "
+                    "Could you provide your registered mobile number?"
+                ),
+                "grounded": True,
+                "answered": False,
+                "reason": "Patient name collected; mobile verification required.",
+                "status": "collecting_repeat_prescription",
+                "sources": [],
+            }
+
+        if state["step"] == "collect_phone":
+            try:
+                phone_number = normalize_indian_phone(message)
+            except ValueError:
+                return {
+                    "answer": (
+                        "That mobile number doesn't appear valid. "
+                        "Please provide your 10-digit registered Indian "
+                        "mobile number."
+                    ),
+                    "grounded": True,
+                    "answered": False,
+                    "reason": "Invalid mobile number.",
+                    "status": "collecting_repeat_prescription",
+                    "sources": [],
+                }
+
+            patients = self.appointment_service.find_patients_by_phone(
+                phone_number
+            )
+
+            matching_patients = [
+                patient
+                for patient in patients
+                if normalize_patient_name(patient["patient_name"])
+                == normalize_patient_name(state["patient_name"])
+            ]
+
+            if len(matching_patients) != 1:
+                self.repeat_prescription_sessions.pop(session_id, None)
+
+                return {
+                    "answer": (
+                        "I'm sorry, but I couldn't uniquely verify your "
+                        "patient registration using those details. "
+                        "Please contact the practice team for assistance."
+                    ),
+                    "grounded": True,
+                    "answered": False,
+                    "reason": "Patient identity could not be uniquely verified.",
+                    "status": "verification_failed",
+                    "sources": [],
+                }
+
+            patient = matching_patients[0]
+            state["patient_id"] = patient["patient_id"]
+            state["phone_number"] = phone_number
+            state["step"] = "collect_medication"
+
+            return {
+                "answer": (
+                    f"Thank you, {patient['patient_name']}. "
+                    "Your patient registration has been verified. "
                     "Which medication would you like to request "
                     "a repeat prescription for?"
                 ),
                 "grounded": True,
                 "answered": False,
-                "reason": "Patient name collected.",
+                "reason": "Patient registration verified.",
                 "status": "collecting_repeat_prescription",
                 "sources": [],
             }
 
         if state["step"] == "collect_medication":
-            if re.fullmatch(
-                r"(yes|no|okay|ok|thanks|thank you)",
-                lower_message.rstrip(".!?"),
-            ):
+            if lower_message in {
+                "yes", "no", "okay", "ok", "thanks", "thank you"
+            }:
                 return {
-                    "answer": (
-                        "Could you please tell me the name "
-                        "of the medication?"
-                    ),
+                    "answer": "Could you please tell me the medication name?",
                     "grounded": True,
                     "answered": False,
                     "reason": "Medication name is still required.",
@@ -287,39 +352,30 @@ class ConversationService:
 
         if state["step"] == "confirm":
             affirmative = {
-                "yes",
-                "yes please",
-                "correct",
-                "that's correct",
-                "that is correct",
-                "yes that's correct",
-                "yes that is correct",
-                "please proceed",
-                "go ahead",
+                "yes", "yes please", "correct", "that's correct",
+                "that is correct", "yes that's correct",
+                "yes that is correct", "please proceed", "go ahead",
                 "submit it",
+                "yes correct",
             }
 
             negative = {
-                "no",
-                "no thanks",
-                "incorrect",
-                "that's incorrect",
-                "that is incorrect",
-                "that's wrong",
-                "that is wrong",
+                "no", "no thanks", "incorrect", "that's incorrect",
+                "that is incorrect", "that's wrong", "that is wrong",
             }
 
-            normalized = message.lower().strip().rstrip(".!?")
+            normalized = re.sub(
+                r"[,.!?]+",
+                "",
+                message.lower().strip(),
+            ).strip()
 
             if normalized in negative:
                 state["step"] = "collect_medication"
                 state["medication_name"] = None
 
                 return {
-                    "answer": (
-                        "No problem. Please tell me the correct "
-                        "medication name."
-                    ),
+                    "answer": "No problem. Please tell me the correct medication name.",
                     "grounded": True,
                     "answered": False,
                     "reason": "Caller rejected the medication details.",
@@ -327,11 +383,38 @@ class ConversationService:
                     "sources": [],
                 }
 
+            # Allow a correction in the same sentence as a rejection.
+            correction = re.match(
+                r"^(?:no|not quite|that's not right|that is not right)"
+                r"[\s,.-]+(?:it is|it's|i meant|i mean)?\s*(.+)$",
+                message.strip(),
+                re.IGNORECASE,
+            )
+
+            if correction:
+                corrected_medication = correction.group(1).strip().rstrip(".!?")
+
+                if corrected_medication:
+                    state["medication_name"] = corrected_medication
+
+                    return {
+                        "answer": (
+                            f"Thank you. Just to confirm, you are requesting "
+                            f"a repeat prescription for {corrected_medication}. "
+                            "Is that correct?"
+                        ),
+                        "grounded": True,
+                        "answered": False,
+                        "reason": "Medication correction received.",
+                        "status": "collecting_repeat_prescription",
+                        "sources": [],
+                    }
+
             if normalized not in affirmative:
                 return {
                     "answer": (
-                        "Please confirm whether the repeat-prescription "
-                        "details are correct. You can say yes or no."
+                        "Please confirm whether the medication details "
+                        "are correct. You can say yes or no."
                     ),
                     "grounded": True,
                     "answered": False,
@@ -348,10 +431,10 @@ class ConversationService:
             return {
                 "answer": (
                     f"Thank you, {patient_name}. I have captured your "
-                    f"request for a repeat prescription of "
-                    f"{medication_name} in this demo. It has not been "
-                    "sent to a pharmacy or the practice. Please contact "
-                    "the practice team to complete your request."
+                    f"request for a repeat prescription of {medication_name} "
+                    "in this demo. It has not been sent to a pharmacy or "
+                    "the practice. Please contact the practice team to "
+                    "complete your request."
                 ),
                 "grounded": True,
                 "answered": False,

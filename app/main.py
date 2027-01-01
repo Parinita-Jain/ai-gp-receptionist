@@ -11,6 +11,8 @@ from app.services.appointment_conversation_service import (
     AppointmentConversationService,
 )
 
+from app.services.appointment_service import AppointmentService
+
 from pathlib import Path
 
 from fastapi.responses import FileResponse
@@ -37,16 +39,18 @@ app.mount(
     name="static",
 )
 
-# Create one shared appointment workflow service.
+# Create shared services.
 app.state.appointment_conversation_service = (
     AppointmentConversationService()
 )
+app.state.appointment_service = AppointmentService()
 
-# Inject the same instance into the conversation service.
+# Inject shared services into the conversation service.
 app.state.conversation_service = ConversationService(
     appointment_conversation_service=(
         app.state.appointment_conversation_service
-    )
+    ),
+    appointment_service=app.state.appointment_service,
 )
 
 # Register API routes.
