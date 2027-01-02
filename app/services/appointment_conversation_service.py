@@ -585,7 +585,7 @@ class AppointmentConversationService:
             # Select the correct family member.
             if step == "collect_existing_patient_selection":
                 matches = state["matching_patients"]
-                selection = message.strip().casefold()
+                selection = message.strip().rstrip(".,!?;:").casefold()
 
                 selected = next(
                     (
@@ -599,7 +599,9 @@ class AppointmentConversationService:
                     name_matches = [
                         p for p in matches
                         if normalize_patient_name(p["patient_name"])
-                        == normalize_patient_name(message)
+                        == normalize_patient_name(
+                            message.strip().rstrip(".,!?;:")
+                        )
                     ]
 
                     if len(name_matches) == 1:

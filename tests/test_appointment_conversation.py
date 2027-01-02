@@ -990,7 +990,7 @@ def test_existing_patient_lookup_with_shared_family_mobile():
         "collect_existing_patient_selection"
     )
 
-    result = service.process_message("test-session", "Jamie Morgan")
+    result = service.process_message("test-session", "Jamie Morgan.")
 
     assert result is not None
     assert "Jamie Morgan" in result["answer"]
