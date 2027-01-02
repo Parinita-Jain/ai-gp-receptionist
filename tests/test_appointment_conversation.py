@@ -572,6 +572,90 @@ def test_rejected_family_member_requests_correct_patient_name():
     appointment_service.create_request.assert_not_called()
 
 
+def test_family_member_name_correction_reuses_existing_patient():
+    service, appointment_service = create_test_service()
+
+    appointment_service.find_patients_by_phone.return_value = [
+        {
+            "patient_id": "DRGP000001",
+            "patient_name": "Ananya Test",
+            "phone_number": "9000000000",
+        }
+    ]
+
+    start_booking(service)
+    service.process_message("test-session", "Patient Name Test")
+    service.process_message("test-session", "9000000000")
+    service.process_message("test-session", "yes")
+
+    assert service.sessions["test-session"]["step"] == (
+        "confirm_family_member"
+    )
+
+    result = service.process_message(
+        "test-session",
+        "I am Ananya Test only",
+    )
+
+    state = service.sessions["test-session"]
+
+    assert result is not None
+    assert state["step"] == "confirm_existing_patient"
+    assert state["patient_id"] == 1
+    assert state["patient_name"] == "Ananya Test"
+    assert state["patient_type"] == "existing"
+    assert "Ananya Test" in result["answer"]
+
+    # Verify the existing patient before continuing.
+    result = service.process_message("test-session", "yes")
+
+    assert state["step"] == "collect_datetime"
+    assert state["patient_id"] == 1
+    appointment_service.create_request.assert_not_called()
+
+
+def test_unmatched_family_member_name_correction_requires_clarification():
+    service, appointment_service = create_test_service()
+
+    appointment_service.find_patients_by_phone.return_value = [
+        {
+            "patient_id": "DRGP000001",
+            "patient_name": "Ananya Test",
+            "phone_number": "9000000000",
+        }
+    ]
+
+    start_booking(service)
+    service.process_message("test-session", "Patient Name Test")
+    service.process_message("test-session", "9000000000")
+    service.process_message("test-session", "yes")
+
+    result = service.process_message(
+        "test-session",
+        "Actually, the patient's name is Priya Sharma",
+    )
+
+    state = service.sessions["test-session"]
+
+    assert result is not None
+    assert state["step"] == "confirm_family_member"
+    assert state["patient_id"] is None
+    assert state["patient_name"] == "Priya Sharma"
+    assert "couldn't find" in result["answer"].lower()
+
+    appointment_service.create_request.assert_not_called()
+
+    # Caller rejects the proposed family-member interpretation.
+    result = service.process_message("test-session", "no")
+
+    assert result is not None
+    assert state["step"] == "collect_name"
+    assert state["patient_name"] is None
+    assert state["phone_number"] is None
+
+    appointment_service.create_request.assert_not_called()
+
+
 def test_datetime_clarification_preserves_previous_date():
     service, _ = create_test_service()
 

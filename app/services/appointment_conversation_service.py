@@ -65,6 +65,38 @@ class AppointmentConversationService:
             "sources": [],
             "expected_input": expected_input,
         }
+
+    @staticmethod
+    def _extract_corrected_patient_name(message: str) -> str | None:
+        """Extract a patient's name from an explicit identity correction."""
+
+        text = message.strip().replace("’", "'")
+
+        patterns = [
+            r"^(?:actually\s+)?(?:i am|i'm|this is)\s+(.+)$",
+            r"^(?:actually[,\s]+)?(?:the\s+)?patient(?:'s)?\s+name\s+is\s+(.+)$",
+            r"^(?:actually\s+)?(?:the\s+)?correct\s+name\s+is\s+(.+)$",
+            r"^(?:i gave you the wrong name|i gave the wrong name)"
+            r"\s*[,;:]?\s*(?:it is|it's|the correct name is)?\s*(.+)$",
+        ]
+
+        for pattern in patterns:
+            match = re.match(pattern, text, flags=re.IGNORECASE)
+
+            if match:
+                name = match.group(1).strip(" .,!?")
+
+                name = re.sub(
+                    r"\s+only$",
+                    "",
+                    name,
+                    flags=re.IGNORECASE,
+                ).strip()
+
+                if 2 <= len(name) <= 150:
+                    return name
+
+        return None
     
     @staticmethod
     def _classify_confirmation(message: str) -> str | None:
@@ -702,6 +734,74 @@ class AppointmentConversationService:
             
             # Confirm a new family member sharing an existing mobile number.
             if step == "confirm_family_member":
+
+                # First check whether the caller is correcting the patient name.
+                corrected_name = self._extract_corrected_patient_name(
+                    message
+                )
+
+                if corrected_name:
+                    matches = (
+                        self.appointment_service.find_patients_by_phone(
+                            state["phone_number"]
+                        )
+                    )
+
+                    exact_matches = [
+                        patient for patient in matches
+                        if normalize_patient_name(patient["patient_name"])
+                        == normalize_patient_name(corrected_name)
+                    ]
+
+                    # One matching record: verify this existing patient.
+                    if len(exact_matches) == 1:
+                        patient = exact_matches[0]
+
+                        state["patient_id"] = int(
+                            patient["patient_id"][4:]
+                        )
+                        state["patient_name"] = patient["patient_name"]
+                        state["patient_type"] = "existing"
+                        state["step"] = "confirm_existing_patient"
+
+                        return self._response(
+                            f"I found an existing patient record for "
+                            f"{patient['patient_name']}. "
+                            "Is this the person the appointment is for?",
+                            "Corrected name matched an existing patient.",
+                            "confirmation",
+                        )
+
+                    # Multiple records: use the existing selection workflow.
+                    if len(exact_matches) > 1:
+                        state["matching_patients"] = exact_matches
+                        state["step"] = "collect_existing_patient_selection"
+
+                        patient_options = "; ".join(
+                            patient["patient_name"]
+                            for patient in exact_matches
+                        )
+
+                        return self._response(
+                            "I found multiple patient records matching "
+                            f"that name: {patient_options}. Please provide "
+                            "the patient's exact full name.",
+                            "Multiple patient records matched corrected name.",
+                            "patient_selection",
+                        )
+
+                    # No match: do not silently register a new patient.
+                    state["patient_name"] = corrected_name
+
+                    return self._response(
+                        f"I couldn't find {corrected_name} registered "
+                        "under this mobile number. Is this person a "
+                        "different family member sharing the number? "
+                        "Please say yes or no.",
+                        "Corrected name not found; clarification required.",
+                        "confirmation",
+                    )
+
                 confirmation = self._classify_confirmation(message)
 
                 if confirmation == "yes":
