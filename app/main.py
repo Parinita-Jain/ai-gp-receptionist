@@ -1,3 +1,5 @@
+import sys
+
 import logging
 
 from fastapi import FastAPI
@@ -18,8 +20,21 @@ from pathlib import Path
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-# Enable INFO-level logging for application modules.
-logging.getLogger("app").setLevel(logging.INFO)
+# Configure application logging for Render.
+app_logger = logging.getLogger("app")
+app_logger.setLevel(logging.INFO)
+app_logger.propagate = False
+
+if not app_logger.handlers:
+    log_handler = logging.StreamHandler(sys.stdout)
+
+    log_handler.setFormatter(
+        logging.Formatter(
+            "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
+        )
+    )
+
+    app_logger.addHandler(log_handler)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = BASE_DIR / "frontend"
