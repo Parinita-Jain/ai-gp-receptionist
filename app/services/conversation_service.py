@@ -642,11 +642,13 @@ class ConversationService:
         total_time = time.perf_counter() - total_start
 
         logger.info(
-            "RAG pipeline latency | retrieval=%.3fs | "
-            "llm=%.3fs | retrieval_and_llm=%.3fs | chunks=%d",
-            retrieval_time,
-            llm_time,
-            total_time,
+            "RAG_PIPELINE_LATENCY | session_id=%s | "
+            "retrieval_ms=%.2f | llm_ms=%.2f | "
+            "total_ms=%.2f | chunks=%d",
+            session_id,
+            retrieval_time * 1000,
+            llm_time * 1000,
+            total_time * 1000,
             len(retrieved_chunks),
         )
 

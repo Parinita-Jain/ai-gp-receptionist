@@ -19,6 +19,12 @@ let isListening = false;
 let isSubmittingVoice = false;
 let isChatRequestInProgress = false;
 
+let finalTranscript = "";
+let recognitionError = null;
+
+let sttStartTime = null;
+let ttsStartTime = null;
+
 
 // ==========================================
 // CHAT UI
@@ -63,15 +69,41 @@ function speakResponse(text) {
     utterance.volume = 1.0;
 
     utterance.onstart = () => {
+        ttsStartTime = performance.now();
+
+        console.info("TTS_STARTED", {
+            session_id: sessionId,
+            timestamp: new Date().toISOString()
+        });
+
         connectionStatus.textContent = "Speaking...";
     };
 
     utterance.onend = () => {
+        const duration = ttsStartTime !== null
+            ? performance.now() - ttsStartTime
+            : null;
+
+        console.info("TTS_COMPLETED", {
+            session_id: sessionId,
+            duration_ms: duration !== null
+                ? Number(duration.toFixed(2))
+                : null,
+            timestamp: new Date().toISOString()
+        });
+
+        ttsStartTime = null;
         connectionStatus.textContent = "Ready";
     };
 
     utterance.onerror = (event) => {
-        console.error("TTS error:", event.error);
+        console.error("TTS_ERROR", {
+            session_id: sessionId,
+            error: event.error,
+            timestamp: new Date().toISOString()
+        });
+
+        ttsStartTime = null;
         connectionStatus.textContent = "Ready";
     };
 
@@ -91,6 +123,7 @@ chatForm.addEventListener("submit", async (event) => {
     if (!message || isChatRequestInProgress) return;
 
     isChatRequestInProgress = true;
+    const apiStartTime = performance.now();
 
     addMessage(message, "user");
     messageInput.value = "";
@@ -116,6 +149,15 @@ chatForm.addEventListener("submit", async (event) => {
         }
 
         const data = await response.json();
+
+        const apiDuration = performance.now() - apiStartTime;
+
+        console.info("API_REQUEST_COMPLETED", {
+            session_id: sessionId,
+            duration_ms: Number(apiDuration.toFixed(2)),
+            status: data.status,
+            timestamp: new Date().toISOString()
+        });
 
         addMessage(data.answer, "assistant");
 
@@ -162,71 +204,181 @@ if (SpeechRecognition) {
     recognition.continuous = false;
     recognition.interimResults = true;
 
+    // --------------------------------------
+    // Recognition started
+    // --------------------------------------
+
     recognition.onstart = () => {
         isListening = true;
+
+        sttStartTime = performance.now();
+
+        console.info("STT_STARTED", {
+            session_id: sessionId,
+            timestamp: new Date().toISOString()
+        });
+
+        finalTranscript = "";
+        recognitionError = null;
 
         micButton.textContent = "⏹ Stop listening";
         micStatus.textContent = "Listening...";
         transcript.textContent = "Listening for your speech...";
     };
 
+
+    // --------------------------------------
+    // Recognition results
+    // --------------------------------------
+
     recognition.onresult = (event) => {
-        let finalTranscript = "";
         let interimTranscript = "";
 
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-            const recognisedText = event.results[i][0].transcript;
+        // Rebuild the complete transcript from the current
+        // recognition session to avoid losing earlier results.
+
+        const currentFinalTranscript = [];
+
+        for (let i = 0; i < event.results.length; i++) {
+            const recognisedText =
+                event.results[i][0].transcript.trim();
 
             if (event.results[i].isFinal) {
-                finalTranscript += recognisedText + " ";
+                if (recognisedText) {
+                    currentFinalTranscript.push(recognisedText);
+                }
             } else {
-                interimTranscript += recognisedText;
+                interimTranscript += recognisedText + " ";
             }
         }
 
-        const finalText = finalTranscript.trim();
+        finalTranscript = currentFinalTranscript.join(" ").trim();
 
-        if (finalText && !isSubmittingVoice && !isChatRequestInProgress) {
-            isSubmittingVoice = true;
+        // Display final and interim speech progressively.
+        const displayedTranscript = [
+            finalTranscript,
+            interimTranscript.trim()
+        ].filter(Boolean).join(" ");
 
-            messageInput.value = finalText;
-
-            transcript.textContent = `Recognised: "${finalText}"`;
-            micStatus.textContent = "Speech recognised. Sending...";
-
-            // Automatically submit recognised speech.
-            chatForm.requestSubmit();
-
-        } else if (interimTranscript.trim()) {
-            transcript.textContent = `Recognising: ${interimTranscript}`;
+        if (displayedTranscript) {
+            transcript.textContent =
+                `Recognising: ${displayedTranscript}`;
         }
     };
+
+
+    // --------------------------------------
+    // Recognition errors
+    // --------------------------------------
 
     recognition.onerror = (event) => {
         console.warn("Speech recognition error:", event.error);
 
+        recognitionError = event.error;
+
         if (event.error === "no-speech") {
-            micStatus.textContent = "No speech detected. Please try again.";
+            micStatus.textContent =
+                "No speech detected. Please try again.";
+
         } else if (event.error === "not-allowed") {
-            micStatus.textContent = "Microphone permission denied.";
+            micStatus.textContent =
+                "Microphone permission denied.";
+
         } else if (event.error === "audio-capture") {
-            micStatus.textContent = "No microphone detected.";
+            micStatus.textContent =
+                "No microphone detected.";
+
+        } else if (event.error === "network") {
+            micStatus.textContent =
+                "Speech recognition network error. Please try again.";
+
         } else if (event.error !== "aborted") {
-            micStatus.textContent = `Recognition error: ${event.error}`;
+            micStatus.textContent =
+                `Recognition error: ${event.error}`;
         }
     };
+
+
+    // --------------------------------------
+    // Recognition ended
+    // --------------------------------------
 
     recognition.onend = () => {
         isListening = false;
 
+        const sttDuration = sttStartTime !== null
+            ? performance.now() - sttStartTime
+            : null;
+
+        console.info("STT_COMPLETED", {
+            session_id: sessionId,
+            duration_ms: sttDuration !== null
+                ? Number(sttDuration.toFixed(2))
+                : null,
+            timestamp: new Date().toISOString(),
+            success: Boolean(finalTranscript.trim()),
+            error: recognitionError
+        });
+
+        sttStartTime = null;
+
         micButton.textContent = "🎤 Start speaking";
 
-        if (micStatus.textContent === "Listening...") {
-            micStatus.textContent = "Microphone is off";
+        // Do not submit if another chat request is running.
+        if (isChatRequestInProgress) {
+            return;
         }
+
+        const recognisedText = finalTranscript.trim();
+
+        if (recognisedText && !isSubmittingVoice) {
+
+            isSubmittingVoice = true;
+
+            messageInput.value = recognisedText;
+
+            transcript.textContent =
+                `Recognised: "${recognisedText}"`;
+
+            micStatus.textContent =
+                "Speech recognised. Sending...";
+
+            // Submit only after the recognition session ends.
+            chatForm.requestSubmit();
+
+        } else if (recognitionError === "no-speech") {
+
+            micStatus.textContent =
+                "No speech detected. Please try again.";
+
+            transcript.textContent =
+                "I couldn't recognise your speech. Please try again.";
+
+        } else if (recognitionError) {
+
+            transcript.textContent =
+                "Speech recognition was unsuccessful. Please try again.";
+
+        } else {
+
+            micStatus.textContent =
+                "Microphone is off";
+
+            transcript.textContent =
+                "No complete speech was recognised. Please try again.";
+        }
+
+        finalTranscript = "";
+        recognitionError = null;
     };
 
+
+    // --------------------------------------
+    // Microphone button
+    // --------------------------------------
+
     micButton.addEventListener("click", () => {
+
         if (isChatRequestInProgress) return;
 
         if (isListening) {
@@ -235,16 +387,24 @@ if (SpeechRecognition) {
         }
 
         try {
-            transcript.textContent = "Listening for your speech...";
+            transcript.textContent =
+                "Listening for your speech...";
+
             recognition.start();
 
         } catch (error) {
-            console.warn("Unable to start recognition:", error);
-            micStatus.textContent = "Please wait a moment and try again.";
+            console.warn(
+                "Unable to start recognition:",
+                error
+            );
+
+            micStatus.textContent =
+                "Please wait a moment and try again.";
         }
     });
 
 } else {
+
     micButton.disabled = true;
 
     micStatus.textContent =
@@ -263,6 +423,7 @@ if (SpeechRecognition) {
 // Some browsers may block automatic audio until user interaction.
 
 window.addEventListener("load", () => {
+
     const greeting = conversation
         .querySelector(".assistant-message p");
 

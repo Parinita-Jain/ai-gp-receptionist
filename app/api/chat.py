@@ -37,9 +37,11 @@ def chat(
         elapsed = perf_counter() - start_time
 
         logger.info(
-            "Chat request completed | status=%s | duration=%.3fs",
+            "CHAT_REQUEST_COMPLETED | session_id=%s | "
+            "status=%s | duration_ms=%.2f",
+            request.session_id,
             result["status"],
-            elapsed,
+            elapsed * 1000,
         )
 
         return ChatResponse.model_validate(result)
@@ -51,7 +53,10 @@ def chat(
         ) from error
 
     except Exception as error:
-        logger.exception("Chat processing failed")
+        logger.exception(
+            "CHAT_PROCESSING_FAILED | session_id=%s",
+            request.session_id,
+        )
 
         raise HTTPException(
             status_code=503,
