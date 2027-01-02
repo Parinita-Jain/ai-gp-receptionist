@@ -8,7 +8,10 @@ from zoneinfo import ZoneInfo
 from app.schemas.appointments import AppointmentRequest
 from app.services.appointment_service import AppointmentService
 from app.services.datetime_parser import DateTimeParserService
-from app.services.patient_identity import normalize_patient_name
+from app.services.patient_identity import (
+    normalize_indian_phone,
+    normalize_patient_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -188,22 +191,15 @@ class AppointmentConversationService:
 
         return None
 
-
     def _parse_phone(self, message: str) -> str | None:
         """Extract and validate an Indian mobile number."""
 
         digits = re.sub(r"\D", "", message)
 
-        if digits.startswith("91") and len(digits) == 12:
-            digits = digits[2:]
-
-        elif digits.startswith("0") and len(digits) == 11:
-            digits = digits[1:]
-
-        if re.fullmatch(r"[6-9]\d{9}", digits):
-            return digits
-
-        return None
+        try:
+            return normalize_indian_phone(digits)
+        except ValueError:
+            return None
 
     def _validate_appointment_datetime(
         self,

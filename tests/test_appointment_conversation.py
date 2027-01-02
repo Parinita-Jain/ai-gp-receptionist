@@ -1117,3 +1117,50 @@ def test_failed_submission_does_not_retry_automatically():
 
     assert second_result["status"] == "error"
     appointment_service.create_request.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "phone",
+    [
+        "9890890890",
+        "9890 890 890",
+        "+91 9890890890",
+        "My mobile number is 9890890890",
+    ],
+)
+def test_appointment_accepts_valid_indian_mobile_numbers(phone):
+    service, _ = create_test_service()
+
+    start_booking(service)
+
+    service.process_message("test-session", "Alex Morgan")
+    result = service.process_message("test-session", phone)
+
+    assert service.sessions["test-session"]["step"] == "confirm_phone"
+    assert service.sessions["test-session"]["phone_number"] == "9890890890"
+    assert result is not None
+    assert result["expected_input"] == "confirmation"
+
+
+@pytest.mark.parametrize(
+    "phone",
+    [
+        "981645",
+        "123456",
+        "1234567890",
+        "123456789",
+    ],
+)
+def test_appointment_rejects_invalid_indian_mobile_numbers(phone):
+    service, _ = create_test_service()
+
+    start_booking(service)
+
+    service.process_message("test-session", "Alex Morgan")
+    result = service.process_message("test-session", phone)
+
+    assert service.sessions["test-session"]["step"] == "collect_phone"
+    assert service.sessions["test-session"].get("phone_number") is None
+    assert result is not None
+    assert result["expected_input"] == "phone"
+    assert "valid" in result["answer"].lower()
